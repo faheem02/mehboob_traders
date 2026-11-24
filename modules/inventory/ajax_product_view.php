@@ -135,6 +135,12 @@ if (isAdmin()) {
     $adj_stmt->execute([$id]);
     $adj_list = $adj_stmt->fetchAll();
 }
+// Net boxes added/removed by physical counts, and any gap the recorded movements cannot explain
+// (usually opening stock that was never entered, or stock that existed before the first entries).
+$adj_total = 0;
+foreach ($adj_list as $adj_row) { $adj_total += (int)$adj_row['difference']; }
+$expected_stock = $opening_stock + (int)$purch_totals['total_boxes'] - (int)$sales_totals['total_boxes'] + $total_returns_boxes + $adj_total;
+$unexplained = $stock - $expected_stock;
 ?>
 
 <div class="d-flex flex-wrap justify-content-between align-items-center mb-3 pb-2 border-bottom">
@@ -222,10 +228,21 @@ if (isAdmin()) {
   + Purchased (<strong><?=$purch_totals['total_boxes']?></strong>) 
   &minus; Sold (<strong><?=$sales_totals['total_boxes']?></strong>)
   <?= $total_returns_boxes > 0 ? " + Returned (<strong>{$total_returns_boxes}</strong>)" : "" ?>
+  <?php if (isAdmin() && $adj_total != 0): ?>
+  <?= $adj_total > 0 ? '+' : '&minus;' ?> Stock Adjustments (<strong><?=abs($adj_total)?></strong>)
+  <?php endif; ?>
   = <strong>Current Stock:</strong>
   <span class="badge <?=$stock<=0?'badge-danger':'badge-success'?> px-2 py-1 font-weight-bold" style="font-size:12px;">
     <?=$stock?> Boxes (<?=$stock_ctns?> Ctn<?= $stock_rem > 0 ? " + {$stock_rem} Loose" : '' ?>)
   </span>
+  <?php if (isAdmin() && $unexplained != 0): ?>
+  <div class="text-danger mt-1">
+    <i class="fas fa-exclamation-triangle mr-1"></i>
+    These figures add up to <strong><?=$expected_stock?> Boxes</strong>, not <?=$stock?>.
+    Unexplained difference: <strong><?=$unexplained > 0 ? '+' : ''?><?=$unexplained?> Boxes</strong>
+    (usually opening stock not entered, or stock sold before its purchase was entered).
+  </div>
+  <?php endif; ?>
 </div>
 
 <h6 class="text-muted border-bottom pb-2 mb-2"><i class="fas fa-info-circle mr-1"></i> Product Details</h6>

@@ -144,14 +144,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             removeCustomerReceiptLedger($pdo, $receipt);
 
-            update('customer_receipts', $receipt_id, [
+            update('customer_receipts', [
                 'sale_id' => $sale_id,
                 'amount' => $amount,
                 'payment_method' => $payment_method,
                 'bank_account_id' => $bank_id,
                 'description' => $description ?: ('Customer payment' . $invoice_tag),
                 'receipt_date' => $tdate,
-            ]);
+            ], $receipt_id);
 
             $desc = 'Customer receipt: ' . $customer['full_name'] . $invoice_tag . ' (PKR ' . formatCurrency($amount) . ')';
             if ($payment_method == 'bank') {

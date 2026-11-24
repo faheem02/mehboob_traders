@@ -35,8 +35,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $ctn = (int)($cartons[$i] ?? 0);
         $loose = (int)($loose_boxes[$i] ?? 0);
         $qty = ($ctn * $bpc) + $loose;
-        $rate_ctn = (float)($rates[$i] ?? 0);
         if ($qty <= 0) continue;
+        // Rate / Carton is optional: blank = keep the product's current purchase rate (Add Product / Product Rates).
+        $rate_raw = trim((string)($rates[$i] ?? ''));
+        if ($rate_raw === '' || (float)$rate_raw <= 0) {
+            $rp = $pdo->prepare("SELECT purchase_price FROM products WHERE id = ?");
+            $rp->execute([(int)$pid]);
+            $rate_ctn = (float)$rp->fetchColumn();
+        } else {
+            $rate_ctn = (float)$rate_raw;
+        }
         $per_box = $rate_ctn / $bpc;
         $subtotal = ($ctn * $rate_ctn) + ($loose * $per_box);
         $total += $subtotal;
@@ -92,8 +100,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 'purchase_price' => round($it['per_box'], 2),
                 'subtotal' => round($it['subtotal'], 2),
             ]);
-            // Update stock and recalculate Weighted Average Cost (WAC) for product purchase rate
-            applyPurchaseStockAndWac($pdo, $it['product_id'], $it['qty'], $it['rate_ctn']);
+            // Add stock; the rate entered here becomes the product's purchase rate as-is (no averaging)
+            applyPurchaseStockAndRate($pdo, $it['product_id'], $it['qty'], $it['rate_ctn']);
         }
 
         // Payment handling
@@ -213,8 +221,8 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
           </div>
           <div class="row g-2 mt-1 align-items-end">
             <div class="col-6 col-md-3 col-lg-3">
-              <label class="form-label">Rate / Carton</label>
-              <input type="number" name="rate[]" class="form-control rate" step="0.01" min="0">
+              <label class="form-label">Rate / Carton <small class="text-muted">(Optional)</small></label>
+              <input type="number" name="rate[]" class="form-control rate" step="0.01" min="0" placeholder="Blank = product rate">
               <small class="text-muted eff-rate"></small>
             </div>
             <div class="col-6 col-md-3 col-lg-3">
@@ -302,7 +310,8 @@ $(document).ready(function(){
       var loose = parseInt($(this).find('.loose').val()) || 0;
       var bpc = parseInt($(this).find('.bpc').val()) || 1;
       if (bpc < 1) bpc = 1;
-      var rateCtn = parseFloat($(this).find('.rate').val()) || 0;
+      var $rate = $(this).find('.rate');
+      var rateCtn = parseFloat($rate.val()) || parseFloat($rate.attr('data-default')) || 0; // blank = product rate
       var perBox = bpc > 0 ? rateCtn / bpc : 0;
       var tb = ctn * bpc + loose;
       var sub = (ctn * rateCtn) + (loose * perBox);
@@ -432,7 +441,7 @@ $(document).ready(function(){
     $row.find('.product-id').val($item.data('id'));
     $row.find('.product-search').val($item.find('.ac-name').text());
     $row.find('.bpc').val($item.data('bpc') || 1);
-    $row.find('.rate').val($item.data('rate'));
+    $row.find('.rate').val($item.data('rate')).attr('data-default', $item.data('rate'));
     hideList($row.find('.ac-list'));
     rowTotals($row);
     recalc();
@@ -490,6 +499,7 @@ $(document).ready(function(){
     first.find('.ac-list').empty().hide();
     first.find('.bpc').val('1');
     first.find('.cartons, .loose, .rate').val('');
+    first.find('.rate').removeAttr('data-default');
     first.find('.total-boxes').val('0');
     first.find('.carton-total').val('0 Cartons + 0 Boxes');
     first.find('.subtotal').val('0.00');

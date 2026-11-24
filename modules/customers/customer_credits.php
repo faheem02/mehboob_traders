@@ -68,6 +68,8 @@ if ($selected_ob && !empty($selected_ob['area'])) {
 }
 
 $area = trim($_GET['area'] ?? '');
+$from = trim($_GET['from'] ?? '');
+$to = trim($_GET['to'] ?? '');
 if ($area !== '' && !in_array($area, $available_areas, true)) {
     // Check case-insensitive
     $matched_area = '';
@@ -108,6 +110,15 @@ if ($area !== '') {
     $params[] = $area;
 }
 
+if ($from !== '' || $to !== '') {
+    $sale_date_conditions = [];
+    $sale_date_params = [];
+    if ($from !== '') { $sale_date_conditions[] = 'sd.sale_date >= ?'; $sale_date_params[] = $from; }
+    if ($to !== '') { $sale_date_conditions[] = 'sd.sale_date <= ?'; $sale_date_params[] = $to; }
+    $where[] = "EXISTS (SELECT 1 FROM sales sd WHERE sd.customer_id = c.id AND sd.status <> 'cancelled' AND " . implode(' AND ', $sale_date_conditions) . ')';
+    array_push($params, ...$sale_date_params);
+}
+
 $where_clause = implode(" AND ", $where);
 
 $sql = "SELECT c.id, c.customer_no, c.full_name, c.phone, c.area, c.current_balance, c.created_by,
@@ -123,12 +134,13 @@ $sql = "SELECT c.id, c.customer_no, c.full_name, c.phone, c.area, c.current_bala
                ) AS last_booker_name
         FROM customers c
         LEFT JOIN sales s ON s.customer_id = c.id AND s.status <> 'cancelled'
+            AND (? = '' OR s.sale_date >= ?) AND (? = '' OR s.sale_date <= ?)
         WHERE $where_clause
         GROUP BY c.id
         ORDER BY c.current_balance DESC, c.full_name ASC";
 
 $stmt = $pdo->prepare($sql);
-$stmt->execute($params);
+$stmt->execute(array_merge([$from, $from, $to, $to], $params));
 $customers = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
 // Totals
@@ -557,12 +569,21 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
             </select>
           </div>
 
-          <div class="col-lg-5 col-md-4 col-12 mb-2">
+          <div class="col-lg-2 col-md-3 col-6 mb-2">
+            <label class="small font-weight-bold text-muted mb-1 d-block"><i class="far fa-calendar-alt mr-1"></i> From Date</label>
+            <input type="date" name="from" class="form-control" style="height: 38px;" value="<?=htmlspecialchars($from)?>">
+          </div>
+          <div class="col-lg-2 col-md-3 col-6 mb-2">
+            <label class="small font-weight-bold text-muted mb-1 d-block"><i class="far fa-calendar-alt mr-1"></i> To Date</label>
+            <input type="date" name="to" class="form-control" style="height: 38px;" value="<?=htmlspecialchars($to)?>">
+          </div>
+          <div class="col-lg-3 col-md-4 col-12 mb-2">
             <label class="small font-weight-bold text-muted mb-1 d-block">
               <i class="fas fa-search text-info mr-1"></i> Search Customer
             </label>
             <input type="text" id="creditSearch" class="form-control" style="height: 38px;" placeholder="Search shop name, customer no, phone, area..." autocomplete="off" onkeydown="if(event.key==='Enter'){event.preventDefault();}">
           </div>
+          <div class="col-lg-1 col-md-2 col-12 mb-2"><button type="submit" class="btn btn-primary btn-block" style="height: 38px;"><i class="fas fa-filter mr-1"></i> Filter</button></div>
         </form>
       </div>
     </div>

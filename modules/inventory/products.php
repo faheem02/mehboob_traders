@@ -408,6 +408,12 @@ $(document).ready(function(){
         var valSel = rateField === 'sale_price' ? '.sale-rate-val' : '.purchase-rate-val';
         $cell.find(valSel).text('PKR ' + numberWithCommas(parseFloat(rate).toFixed(2)));
         $cell.find('.quick-rate').data('rate', rate);
+        // Keep the Product Rates (bulk) modal in sync so it never shows the old rate
+        if (rateField === 'purchase_price') {
+          var $bulkInp = $('.bulk-rate-input[data-id="' + rateModalProductId + '"]');
+          $bulkInp.data('current', rate).val(rate);
+          $bulkInp.closest('.bulk-rate-row').find('.bulk-current-rate-text').text('PKR ' + numberWithCommas(parseFloat(rate).toFixed(2)));
+        }
         $('#rateUpdateModal').modal('hide');
         showRateAlert('success', res.message || rateFieldLabel(rateField) + ' rate updated.');
       } else {

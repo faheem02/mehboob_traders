@@ -180,6 +180,17 @@ foreach ($raw_items as $item) {
     $grand_total_amount += $amount;
 }
 
+// With all products selected, use invoice totals so this KPI matches Dashboard sales
+// for the same order booker, date, assigned areas, and delivery-man filters.
+if ($product_id <= 0) {
+    $booking_total_stmt = $pdo->prepare("SELECT COALESCE(SUM(s.total_amount), 0)
+        FROM sales s
+        LEFT JOIN customers cust ON s.customer_id = cust.id
+        WHERE s.status <> 'cancelled'" . $where);
+    $booking_total_stmt->execute($sales_params);
+    $grand_total_amount = (float)$booking_total_stmt->fetchColumn();
+}
+
 // Salesman label
 $salesman_label = 'All Salesmen';
 if ($salesman_id > 0) {

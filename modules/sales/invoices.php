@@ -102,8 +102,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
     }
 }
 
-$from = $_GET['from'] ?? '';
-$to = $_GET['to'] ?? '';
+$today = date('Y-m-d');
+$has_filter_qs = isset($_GET['from']) || isset($_GET['to']) || isset($_GET['salesman_id']) || isset($_GET['area']) || isset($_GET['q']) || isset($_GET['sale_type']) || isset($_GET['type']) || isset($_GET['order_booker_id']);
+$from = isset($_GET['from']) ? trim($_GET['from']) : ($has_filter_qs ? '' : $today);
+$to   = isset($_GET['to'])   ? trim($_GET['to'])   : ($has_filter_qs ? '' : $today);
 $sup = $_GET['salesman_id'] ?? '';
 $area = trim($_GET['area'] ?? '');
 $q = trim($_GET['q'] ?? '');
@@ -175,6 +177,9 @@ $shop_invoices_count = max(0, $total_invoices_count - $counter_invoices_count);
 
 $sql = "SELECT s.*, c.full_name, c.area AS customer_area, e.full_name AS salesman_name, u.full_name AS order_taker,
         CASE WHEN LOWER(c.area) = 'counter' THEN 1 ELSE 0 END AS is_counter,
+        (SELECT COALESCE(SUM(si.quantity), 0) FROM sale_items si WHERE si.sale_id = s.id) AS total_quantity_boxes,
+        (SELECT COALESCE(SUM(si.quantity / GREATEST(COALESCE(p.boxes_per_carton, 1), 1)), 0)
+         FROM sale_items si JOIN products p ON p.id = si.product_id WHERE si.sale_id = s.id) AS total_quantity_cartons,
         (SELECT COALESCE(SUM(COALESCE(si.cost_price, p.purchase_price / GREATEST(COALESCE(p.boxes_per_carton,1),1)) * si.quantity), 0)
          FROM sale_items si JOIN products p ON si.product_id = p.id WHERE si.sale_id = s.id) AS total_cost
         FROM sales s
@@ -208,7 +213,7 @@ $stmt = $pdo->prepare($sql);
 $stmt->execute($params);
 $sales = $stmt->fetchAll();
 
-$total_sales = 0; $total_paid = 0; $total_due = 0; $total_discount = 0;
+$total_sales = 0; $total_paid = 0; $total_due = 0; $total_discount = 0; $total_cartons = 0;
 $sale_ids = [];
 foreach ($sales as $s) {
     if ($s['status'] != 'cancelled') {
@@ -216,6 +221,7 @@ foreach ($sales as $s) {
         $total_paid += (float)$s['paid_amount'];
         $total_due += (float)$s['due_amount'];
         $total_discount += (float)($s['discount_amount'] ?? 0);
+        $total_cartons += (float)($s['total_quantity_cartons'] ?? 0);
         $sale_ids[] = (int)$s['id'];
     }
 }
@@ -275,14 +281,19 @@ if (!empty($_SESSION['user_id'])) {
     $printed_by = (string)$pu->fetchColumn();
 }
 
-$base_filter_params = [];
-if ($from) $base_filter_params['from'] = $from;
-if ($to) $base_filter_params['to'] = $to;
+$yesterday   = date('Y-m-d', strtotime('-1 day'));
+$week_start  = date('Y-m-d', strtotime('-6 days'));
+$month_start = date('Y-m-01');
+
+$base_filter_params = [
+    'from' => $from,
+    'to'   => $to,
+];
 if ($sup !== '') $base_filter_params['salesman_id'] = $sup;
 if ($area !== '') $base_filter_params['area'] = $area;
 if ($q !== '') $base_filter_params['q'] = $q;
 
-// Helpers to build type filter links preserving other active filters
+// Helpers to build type / date preset filter links preserving other active filters
 $make_type_url = function($type_val) use ($base_filter_params, $ob_ids) {
     $parts = [];
     foreach ($base_filter_params as $k => $v) {
@@ -295,6 +306,20 @@ $make_type_url = function($type_val) use ($base_filter_params, $ob_ids) {
         $parts[] = 'sale_type=' . urlencode($type_val);
     }
     return 'invoices.php' . ($parts ? '?' . implode('&', $parts) : '');
+};
+$make_date_url = function($new_from, $new_to) use ($sup, $area, $q, $sale_type, $ob_ids) {
+    $parts = [
+        'from=' . urlencode((string)$new_from),
+        'to=' . urlencode((string)$new_to),
+    ];
+    if ($sale_type !== '') $parts[] = 'sale_type=' . urlencode($sale_type);
+    if ($sup !== '') $parts[] = 'salesman_id=' . urlencode($sup);
+    if ($area !== '') $parts[] = 'area=' . urlencode($area);
+    if ($q !== '') $parts[] = 'q=' . urlencode($q);
+    foreach ($ob_ids as $oid) {
+        $parts[] = 'order_booker_id[]=' . urlencode((string)$oid);
+    }
+    return 'invoices.php?' . implode('&', $parts);
 };
 $url_type_all = $make_type_url('');
 $url_type_counter = $make_type_url('counter');
@@ -428,9 +453,15 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
               </a>
             </div>
           </div>
-          <div class="d-flex align-items-center">
-            <?php if ($from || $to || $area || $q || $ob_ids || $sale_type !== ''): ?>
-            <a href="invoices.php" class="btn btn-sm btn-outline-danger mr-2" title="Reset All Filters"><i class="fas fa-undo mr-1"></i> Reset</a>
+          <div class="d-flex flex-wrap align-items-center">
+            <span class="small font-weight-bold text-muted mr-2">Range:</span>
+            <a href="<?=htmlspecialchars($make_date_url($today, $today))?>" class="btn btn-sm <?= ($from === $today && $to === $today) ? 'btn-primary' : 'btn-outline-secondary bg-white' ?> mr-1 py-0 px-2">Today</a>
+            <a href="<?=htmlspecialchars($make_date_url($yesterday, $yesterday))?>" class="btn btn-sm <?= ($from === $yesterday && $to === $yesterday) ? 'btn-primary' : 'btn-outline-secondary bg-white' ?> mr-1 py-0 px-2">Yesterday</a>
+            <a href="<?=htmlspecialchars($make_date_url($week_start, $today))?>" class="btn btn-sm <?= ($from === $week_start && $to === $today) ? 'btn-primary' : 'btn-outline-secondary bg-white' ?> mr-1 py-0 px-2">7 Days</a>
+            <a href="<?=htmlspecialchars($make_date_url($month_start, $today))?>" class="btn btn-sm <?= ($from === $month_start && $to === $today) ? 'btn-primary' : 'btn-outline-secondary bg-white' ?> mr-1 py-0 px-2">This Month</a>
+            <a href="<?=htmlspecialchars($make_date_url('', ''))?>" class="btn btn-sm <?= ($from === '' && $to === '') ? 'btn-dark' : 'btn-outline-secondary bg-white' ?> mr-2 py-0 px-2">All Dates</a>
+            <?php if ($from !== $today || $to !== $today || $area || $q || $ob_ids || $sale_type !== '' || $sup !== ''): ?>
+            <a href="invoices.php" class="btn btn-sm btn-outline-danger mr-2" title="Reset to Today"><i class="fas fa-undo mr-1"></i> Reset</a>
             <?php endif; ?>
             <a href="packlist.php<?=$pack_qs?>" class="btn btn-sm btn-success text-nowrap" target="_blank" title="Print Delivery List"><i class="fas fa-print mr-1"></i> Delivery List</a>
           </div>
@@ -516,10 +547,10 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
               <?php endforeach; ?>
             </select>
           </div>
-          <?php if ($q || $from || $to || $sale_type || $area || !empty($ob_ids) || $sup !== ''): ?>
+          <?php if ($q || $from !== $today || $to !== $today || $sale_type || $area || !empty($ob_ids) || $sup !== ''): ?>
           <div class="col-auto mb-2 mb-lg-0">
             <label class="small font-weight-bold text-muted mb-1 d-block">&nbsp;</label>
-            <a href="invoices.php" class="btn btn-outline-secondary" style="height: 38px;" title="Reset all filters"><i class="fas fa-undo"></i></a>
+            <a href="invoices.php" class="btn btn-outline-secondary" style="height: 38px;" title="Reset to Today"><i class="fas fa-undo"></i></a>
           </div>
           <?php endif; ?>
         </form>
@@ -580,12 +611,20 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
           </div>
         </div>
       </div>
+      <div class="col-xl-2 col-md-4 col-6 mb-2">
+        <div class="card border-left-info shadow-sm h-100">
+          <div class="card-body py-2 px-3">
+            <div class="text-xs font-weight-bold text-info text-uppercase mb-1">Total Cartons</div>
+            <div class="h5 mb-0 font-weight-bold text-info" id="statTotalCartons"><?=number_format($total_cartons, 2)?> Cartons</div>
+          </div>
+        </div>
+      </div>
     </div>
 
     <div class="table-responsive">
       <table class="table table-bordered table-hover report-table">
         <thead>
-          <tr><th>Invoice</th><th>Date</th><th>Customer</th><th>Order Taker</th><th>Salesman</th><th class="text-right">Total</th><th class="text-right">Paid</th><th class="text-right">Due</th><th class="no-print">Action</th></tr>
+          <tr><th>Invoice</th><th>Date</th><th>Customer</th><th>Order Taker</th><th>Salesman</th><th class="text-center">Quantity</th><th class="text-right">Total</th><th class="text-right">Paid</th><th class="text-right">Due</th><th class="no-print">Action</th></tr>
         </thead>
         <tbody id="invoiceTableBody">
           <?php foreach ($sales as $s): ?>
@@ -602,6 +641,7 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
               data-due="<?=(float)$s['due_amount']?>"
               data-discount="<?=(float)($s['discount_amount'] ?? 0)?>"
               data-return="<?=(float)($returns_by_sale[$s['id']] ?? 0)?>"
+              data-cartons="<?=(float)($s['total_quantity_cartons'] ?? 0)?>"
               data-status="<?=$s['status']?>">
             <td class="font-weight-bold">
               <a href="invoice.php?id=<?=$s['id']?>"><?=htmlspecialchars($s['invoice_no'])?></a>
@@ -632,6 +672,10 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
             </td>
             <td class="name-lg"><?=htmlspecialchars($s['order_taker'] ?? '—')?></td>
             <td class="name-lg"><?=htmlspecialchars($s['salesman_name'] ?? '—')?></td>
+            <td class="text-center text-nowrap">
+              <strong><?=number_format((float)$s['total_quantity_boxes'], 0)?></strong> Boxes
+              <small class="d-block text-muted"><?=number_format((float)$s['total_quantity_cartons'], 2)?> Cartons</small>
+            </td>
             <td class="text-right">
               PKR <?=formatCurrency($s['total_amount'])?>
               <?php if (!empty($returns_by_sale[$s['id']]) && $returns_by_sale[$s['id']] > 0): ?>
@@ -677,7 +721,7 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
           <?php endforeach; ?>
           <?php if (!count($sales)): ?>
           <tr id="emptySalesRow">
-            <td colspan="9" class="text-center text-muted py-4">
+            <td colspan="10" class="text-center text-muted py-4">
               <?php if ($sale_type === 'counter'): ?>
                 <i class="fas fa-cash-register mr-1 text-warning"></i> No counter sales found. <a href="index.php">Make a Counter Sale</a>
               <?php elseif ($sale_type === 'shop'): ?>
@@ -691,7 +735,7 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
         </tbody>
         <tfoot class="report-tfoot">
           <tr>
-            <td colspan="5" id="tfootCount">TOTAL (<?=count($sales)?> invoices)</td>
+            <td colspan="6" id="tfootCount">TOTAL (<?=count($sales)?> invoices)</td>
             <td class="text-right" id="tfootTotalSales">PKR <?=formatCurrency($total_sales)?></td>
             <td class="text-right" id="tfootTotalPaid">PKR <?=formatCurrency($total_paid)?></td>
             <td class="text-right" id="tfootTotalDue">PKR <?=formatCurrency($total_due)?></td>
@@ -1097,6 +1141,7 @@ $(document).ready(function(){
     var totalDue = 0;
     var totalDiscount = 0;
     var totalReturn = 0;
+    var totalCartons = 0;
 
     $('.invoice-row').each(function(){
       var $tr = $(this);
@@ -1127,6 +1172,7 @@ $(document).ready(function(){
           totalDue += parseFloat($tr.data('due')) || 0;
           totalDiscount += parseFloat($tr.data('discount')) || 0;
           totalReturn += parseFloat($tr.data('return')) || 0;
+          totalCartons += parseFloat($tr.data('cartons')) || 0;
         }
       } else {
         $tr.hide();
@@ -1135,9 +1181,9 @@ $(document).ready(function(){
 
     if (visibleCount === 0 && $('.invoice-row').length > 0) {
       if ($('#noLiveMatchRow').length === 0) {
-        $('#invoiceTableBody').append('<tr id="noLiveMatchRow"><td colspan="9" class="text-center text-muted py-4"><i class="fas fa-search mr-1"></i> No matching invoices found for "<strong>' + esc(q) + '</strong>"</td></tr>');
+        $('#invoiceTableBody').append('<tr id="noLiveMatchRow"><td colspan="10" class="text-center text-muted py-4"><i class="fas fa-search mr-1"></i> No matching invoices found for "<strong>' + esc(q) + '</strong>"</td></tr>');
       } else {
-        $('#noLiveMatchRow').html('<td colspan="9" class="text-center text-muted py-4"><i class="fas fa-search mr-1"></i> No matching invoices found for "<strong>' + esc(q) + '</strong>"</td>').show();
+        $('#noLiveMatchRow').html('<td colspan="10" class="text-center text-muted py-4"><i class="fas fa-search mr-1"></i> No matching invoices found for "<strong>' + esc(q) + '</strong>"</td>').show();
       }
     } else {
       $('#noLiveMatchRow').hide();
@@ -1151,6 +1197,7 @@ $(document).ready(function(){
     $('#statTotalDue, #tfootTotalDue').text(formatMoney(totalDue));
     $('#statTotalDiscount').text(formatMoney(totalDiscount));
     $('#statTotalReturn').text(formatMoney(totalReturn));
+    $('#statTotalCartons').text(Number(totalCartons).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2}) + ' Cartons');
     $('#tfootCount').text('TOTAL (' + visibleCount + ' invoices)');
     if (totalReturn > 0) {
       $('#statNetSales').text(formatMoney(totalSales - totalReturn));

@@ -1,4 +1,7 @@
 <?php
+if (function_exists('date_default_timezone_set')) {
+    date_default_timezone_set('Asia/Karachi');
+}
 require_once __DIR__ . '/../config/db.php';
 
 // Dynamic Base URL detection for root or subfolder installation
@@ -763,6 +766,81 @@ function removeCustomerReceiptLedger($pdo, $receipt) {
     }
 }
 
+// Reverse a supplier payment's ledger effect (cash_book + bank_transactions) prior to edit/delete.
+// Supplier payments create OUTFLOWS, so the reversal adds bank balance back and removes/reduces cash outflow.
+// Supports both per-payment reference_id = payment.id and legacy reference_id = supplier_id (including split rows).
+// Callers must already be inside a transaction.
+function removeSupplierPaymentLedger($pdo, $payment) {
+    $payment_id = (int)$payment['id'];
+    $supplier_id = (int)$payment['supplier_id'];
+    $payment_date = $payment['payment_date'];
+    $amount = (float)$payment['amount'];
+    $method = $payment['payment_method'] ?? 'cash';
+
+    if ($method === 'cash') {
+        $stmt = $pdo->prepare("SELECT id, daily_id, transaction_date, amount FROM cash_book
+            WHERE reference_type = 'supplier_payment' AND reference_id = ? AND transaction_type = 'outflow'");
+        $stmt->execute([$payment_id]);
+        $cb = $stmt->fetch();
+        if (!$cb) {
+            $stmt = $pdo->prepare("SELECT id, daily_id, transaction_date, amount FROM cash_book
+                WHERE reference_type = 'supplier_payment' AND reference_id = ? AND transaction_date = ? AND amount = ? AND transaction_type = 'outflow'
+                ORDER BY id DESC LIMIT 1");
+            $stmt->execute([$supplier_id, $payment_date, $amount]);
+            $cb = $stmt->fetch();
+        }
+        if (!$cb) {
+            $stmt = $pdo->prepare("SELECT id, daily_id, transaction_date, amount FROM cash_book
+                WHERE reference_type = 'supplier_payment' AND reference_id = ? AND transaction_date = ? AND amount > ? AND transaction_type = 'outflow'
+                ORDER BY id DESC LIMIT 1");
+            $stmt->execute([$supplier_id, $payment_date, $amount]);
+            $cb = $stmt->fetch();
+        }
+        if ($cb) {
+            $cb_amt = (float)$cb['amount'];
+            if ($cb_amt > $amount + 0.004) {
+                $pdo->prepare("UPDATE cash_book SET amount = amount - ? WHERE id = ?")->execute([$amount, $cb['id']]);
+            } else {
+                $pdo->prepare("DELETE FROM cash_book WHERE id = ?")->execute([$cb['id']]);
+            }
+            recomputeCashDayTotals($pdo, $cb['daily_id']);
+            recomputeCashDailyFrom($pdo, $cb['transaction_date']);
+        }
+    }
+
+    if ($method === 'bank') {
+        $stmt = $pdo->prepare("SELECT id, bank_account_id, amount FROM bank_transactions
+            WHERE reference_type = 'supplier_payment' AND reference_id = ? AND transaction_type = 'withdrawal'");
+        $stmt->execute([$payment_id]);
+        $bt = $stmt->fetch();
+        if (!$bt) {
+            $stmt = $pdo->prepare("SELECT id, bank_account_id, amount FROM bank_transactions
+                WHERE reference_type = 'supplier_payment' AND reference_id = ? AND transaction_date = ? AND amount = ? AND transaction_type = 'withdrawal'
+                ORDER BY id DESC LIMIT 1");
+            $stmt->execute([$supplier_id, $payment_date, $amount]);
+            $bt = $stmt->fetch();
+        }
+        if (!$bt) {
+            $stmt = $pdo->prepare("SELECT id, bank_account_id, amount FROM bank_transactions
+                WHERE reference_type = 'supplier_payment' AND reference_id = ? AND transaction_date = ? AND amount > ? AND transaction_type = 'withdrawal'
+                ORDER BY id DESC LIMIT 1");
+            $stmt->execute([$supplier_id, $payment_date, $amount]);
+            $bt = $stmt->fetch();
+        }
+        if ($bt) {
+            $bt_amt = (float)$bt['amount'];
+            $refund_amt = min($bt_amt, $amount);
+            $pdo->prepare("UPDATE bank_accounts SET current_balance = current_balance + ? WHERE id = ?")
+                ->execute([$refund_amt, $bt['bank_account_id']]);
+            if ($bt_amt > $amount + 0.004) {
+                $pdo->prepare("UPDATE bank_transactions SET amount = amount - ? WHERE id = ?")->execute([$amount, $bt['id']]);
+            } else {
+                $pdo->prepare("DELETE FROM bank_transactions WHERE id = ?")->execute([$bt['id']]);
+            }
+        }
+    }
+}
+
 // Resolve bank account (use given or first active, create default if none)
 function resolveBankAccount($pdo, $bank_account_id, $date) {
     if ($bank_account_id) {
@@ -945,42 +1023,26 @@ function allEmployeeTypes($pdo) {
 }
 
 /**
- * Update product stock quantity and recompute Weighted Average Cost (WAC) for purchase_price (per carton).
- * Formula:
- *   If stock <= 0: New Rate = New Purchase Rate (per carton)
- *   If stock > 0:  New Rate = ((Current Stock * Current Rate) + (New Boxes * New Rate)) / (Current Stock + New Boxes)
+ * Add purchased boxes to stock and (optionally) set the product's purchase rate.
+ * Client rule (item 233): the Rate / Carton typed on a purchase BECOMES the product's
+ * purchase rate as-is (no weighted average). A blank/zero rate leaves the product rate untouched.
  *
  * @param PDO   $pdo
  * @param int   $product_id
  * @param float $qty_boxes    Number of boxes received in this purchase
- * @param float $rate_carton  Purchase rate per carton in this purchase
+ * @param float $rate_carton  Purchase rate per carton in this purchase (0 = keep current)
+ * @param bool  $update_rate  false = only add stock (e.g. editing an old purchase line whose rate did not change)
  */
-function applyPurchaseStockAndWac($pdo, $product_id, $qty_boxes, $rate_carton) {
+function applyPurchaseStockAndRate($pdo, $product_id, $qty_boxes, $rate_carton, $update_rate = true) {
     $qty_boxes = (float)$qty_boxes;
-    $rate_carton = (float)$rate_carton;
-    if ($product_id <= 0 || $qty_boxes <= 0) return;
+    $rate_carton = round((float)$rate_carton, 2);
+    if ($product_id <= 0) return;
 
-    $stmt = $pdo->prepare("SELECT stock_quantity, purchase_price, boxes_per_carton FROM products WHERE id = ? FOR UPDATE");
-    $stmt->execute([$product_id]);
-    $prod = $stmt->fetch();
-    if (!$prod) return;
-
-    $current_stock = (float)$prod['stock_quantity'];
-    $current_rate = (float)$prod['purchase_price'];
-
-    if ($current_stock <= 0) {
-        $new_rate = $rate_carton > 0 ? $rate_carton : $current_rate;
-    } else {
-        if ($rate_carton > 0) {
-            $total_val = ($current_stock * $current_rate) + ($qty_boxes * $rate_carton);
-            $total_qty = $current_stock + $qty_boxes;
-            $new_rate = $total_qty > 0 ? ($total_val / $total_qty) : $rate_carton;
-        } else {
-            $new_rate = $current_rate;
-        }
+    if ($update_rate && $rate_carton > 0) {
+        $up = $pdo->prepare("UPDATE products SET stock_quantity = stock_quantity + ?, purchase_price = ? WHERE id = ?");
+        $up->execute([$qty_boxes, $rate_carton, $product_id]);
+    } elseif ($qty_boxes != 0) {
+        $up = $pdo->prepare("UPDATE products SET stock_quantity = stock_quantity + ? WHERE id = ?");
+        $up->execute([$qty_boxes, $product_id]);
     }
-
-    $new_rate = round($new_rate, 2);
-    $up = $pdo->prepare("UPDATE products SET stock_quantity = stock_quantity + ?, purchase_price = ? WHERE id = ?");
-    $up->execute([$qty_boxes, $new_rate, $product_id]);
 }

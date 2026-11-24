@@ -20,6 +20,31 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if ($chk->fetch()) { redirect('product_edit.php?id=' . $id, 'Product code already exists', 'error'); }
 
     $opening_stock = (isset($_POST['opening_stock']) && $_POST['opening_stock'] !== '') ? (int)$_POST['opening_stock'] : (int)($product['opening_stock'] ?? 0);
+
+    // Stock safety: the form's stock value is a snapshot from when the page was opened. Sales/purchases
+    // made meanwhile would be wiped if we saved it blindly. Only touch stock when the user changed the
+    // field, and record that change as a stock adjustment so it stays traceable.
+    $live = $pdo->prepare("SELECT stock_quantity FROM products WHERE id = ?");
+    $live->execute([$id]);
+    $live_stock = (int)$live->fetchColumn();
+    $posted_stock = (isset($_POST['stock_quantity']) && $_POST['stock_quantity'] !== '') ? (int)$_POST['stock_quantity'] : null;
+    $orig_stock = isset($_POST['stock_quantity_orig']) ? (int)$_POST['stock_quantity_orig'] : $live_stock;
+    $new_stock = ($posted_stock !== null && $posted_stock !== $orig_stock) ? $posted_stock : $live_stock;
+    $new_bpc = (int)($_POST['boxes_per_carton'] ?? 1) > 0 ? (int)$_POST['boxes_per_carton'] : 1;
+
+    $pdo->beginTransaction();
+    try {
+    if ($new_stock !== $live_stock) {
+        $diff = $new_stock - $live_stock;
+        $unit_cost = (float)$product['purchase_price'];
+        $pdo->prepare("INSERT INTO stock_adjustments
+                (adjustment_no, adjustment_date, product_id, system_stock, physical_stock, difference, boxes_per_carton,
+                 unit_cost, total_cost_impact, adjustment_type, reason, notes, created_by, created_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,NOW())")
+            ->execute([generateStockAdjustmentNo(), date('Y-m-d'), $id, $live_stock, $new_stock, $diff, $new_bpc,
+                       $unit_cost, abs($diff) * ($unit_cost / $new_bpc), $diff > 0 ? 'surplus' : 'deficit',
+                       'Edit Product', 'Current stock changed from Edit Product form', $_SESSION['user_id'] ?? null]);
+    }
     update('products', [
         'code' => $code,
         'name' => $name,
@@ -31,12 +56,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         'purchase_price' => (isset($_POST['purchase_price']) && $_POST['purchase_price'] !== '') ? (float)$_POST['purchase_price'] : 0,
         'sale_price' => (isset($_POST['sale_price']) && $_POST['sale_price'] !== '') ? (float)$_POST['sale_price'] : 0,
         'opening_stock' => $opening_stock,
-        'stock_quantity' => (isset($_POST['stock_quantity']) && $_POST['stock_quantity'] !== '') ? (int)$_POST['stock_quantity'] : 0,
+        'stock_quantity' => $new_stock,
         'min_stock_level' => (isset($_POST['min_stock_level']) && $_POST['min_stock_level'] !== '') ? (int)$_POST['min_stock_level'] : 0,
         'status' => isset($_POST['status']) ? (int)$_POST['status'] : 1,
         'updated_at' => date('Y-m-d'),
     ], $id);
-    logActivity($pdo, 'edit', 'product', $id, 'Edited product: ' . $name . ' (code: ' . $code . ', status: ' . ((int)($_POST['status'] ?? 1) ? 'Active' : 'Inactive') . ')');
+    $pdo->commit();
+    } catch (Exception $e) {
+        $pdo->rollBack();
+        redirect('product_edit.php?id=' . $id, 'Error saving product: ' . $e->getMessage(), 'error');
+    }
+    logActivity($pdo, 'edit', 'product', $id, 'Edited product: ' . $name . ' (code: ' . $code . ', status: ' . ((int)($_POST['status'] ?? 1) ? 'Active' : 'Inactive') . ')'
+        . ($new_stock !== $live_stock ? ', stock ' . $live_stock . ' -> ' . $new_stock . ' boxes' : ''));
     redirect('product_edit.php?id=' . $id, 'Product "' . $name . '" updated successfully');
 }
 
@@ -120,7 +151,8 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
         <div class="col-md-3 mb-3">
           <label class="form-label font-weight-bold">Current Stock (Boxes) *</label>
           <input type="number" min="0" name="stock_quantity" class="form-control font-weight-bold text-primary" required value="<?=$product['stock_quantity']?>">
-          <small class="text-muted">Live inventory on hand</small>
+          <input type="hidden" name="stock_quantity_orig" value="<?=(int)$product['stock_quantity']?>">
+          <small class="text-muted">Live inventory on hand. Leave unchanged to keep the live stock; a changed value is saved as a stock adjustment.</small>
         </div>
         <div class="col-md-3 mb-3">
           <label class="form-label">Min Stock Alert Level</label>

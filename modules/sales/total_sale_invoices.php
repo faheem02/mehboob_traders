@@ -5,17 +5,29 @@ $compact_page_heading = true; // hide the redundant global h1 (title already in 
 require_once dirname(__DIR__, 2) . '/includes/auth.php';
 requireRole(['admin', 'order_booker']);
 
+$current_user_id = (int)($_SESSION['user_id'] ?? 0);
 $my_areas = currentUserAreas($pdo); // null = admin (all areas)
 $all_known = allKnownAreas($pdo);
 $allowed_areas = isAdmin() ? $all_known : (array)$my_areas;
 
-// Filters
+// Release PHP session lock immediately on read-only report loads (when no flash message needs clearing)
+// so heavy multi-day / monthly queries never block other open browser tabs.
+if (empty($_SESSION['success']) && empty($_SESSION['error']) && empty($_SESSION['warning'])) {
+    session_write_close();
+}
+
+// Filters: default to Today on initial visit to keep page instant
 $today = date('Y-m-d');
-$from = isset($_GET['from']) ? trim($_GET['from']) : '';
-$to = isset($_GET['to']) ? trim($_GET['to']) : '';
+$has_filter_qs = isset($_GET['from']) || isset($_GET['to']) || isset($_GET['area']) || isset($_GET['salesman_id']) || isset($_GET['order_booker_id']) || isset($_GET['q']);
+$from = isset($_GET['from']) ? trim($_GET['from']) : ($has_filter_qs ? '' : $today);
+$to   = isset($_GET['to'])   ? trim($_GET['to'])   : ($has_filter_qs ? '' : $today);
 $area = trim($_GET['area'] ?? '');
 $salesman_id = (int)($_GET['salesman_id'] ?? 0);
 $q = trim($_GET['q'] ?? '');
+
+$per_page = 50;
+$page = max(1, (int)($_GET['page'] ?? 1));
+$show_all = (isset($_GET['show_all']) && $_GET['show_all'] === '1');
 
 if ($area !== '' && !in_array($area, $allowed_areas, true)) {
     $area = '';
@@ -41,7 +53,80 @@ foreach ($all_order_bookers as $obk) {
 }
 $ob_name = implode(', ', $ob_names);
 
-// Build Sales Query (previous_balance computed in PHP for performance)
+// Shared WHERE clauses & parameters across KPI aggregates and paginated voucher list
+$where_sql = " WHERE s.status <> 'cancelled'";
+$params = [];
+
+if ($from !== '') {
+    $where_sql .= " AND COALESCE(s.delivery_date, s.sale_date) >= ?";
+    $params[] = $from;
+}
+if ($to !== '') {
+    $where_sql .= " AND COALESCE(s.delivery_date, s.sale_date) <= ?";
+    $params[] = $to;
+}
+if ($area !== '') {
+    $where_sql .= " AND LOWER(c.area) = LOWER(?)";
+    $params[] = $area;
+} elseif ($my_areas !== null) {
+    if (empty($my_areas)) {
+        $where_sql .= " AND 1=0";
+    } else {
+        $in_placeholders = implode(',', array_fill(0, count($my_areas), '?'));
+        $where_sql .= " AND c.area IN ($in_placeholders)";
+        $params = array_merge($params, $my_areas);
+    }
+}
+if ($salesman_id > 0) {
+    $where_sql .= " AND s.salesman_id = ?";
+    $params[] = $salesman_id;
+}
+if (!isAdmin()) {
+    $where_sql .= " AND s.created_by = ?";
+    $params[] = $current_user_id;
+} elseif (!empty($ob_ids)) {
+    $where_sql .= " AND s.created_by IN (" . implode(',', array_fill(0, count($ob_ids), '?')) . ")";
+    $params = array_merge($params, $ob_ids);
+}
+if ($q !== '') {
+    $where_sql .= " AND (s.invoice_no LIKE ? OR c.full_name LIKE ? OR c.customer_no LIKE ? OR c.phone LIKE ? OR c.area LIKE ? OR e.full_name LIKE ?)";
+    $params = array_merge($params, ["%$q%", "%$q%", "%$q%", "%$q%", "%$q%", "%$q%"]);
+}
+
+// 1. Fast SQL aggregates for KPI cards across the ENTIRE filtered range (even when paginated)
+$kpi_sql = "SELECT COUNT(*) AS voucher_cnt, COALESCE(SUM(s.total_amount), 0) AS total_amt
+            FROM sales s
+            LEFT JOIN customers c ON s.customer_id = c.id
+            LEFT JOIN employees e ON s.salesman_id = e.id
+            $where_sql";
+$kpi_stmt = $pdo->prepare($kpi_sql);
+$kpi_stmt->execute($params);
+$kpi_row = $kpi_stmt->fetch(PDO::FETCH_ASSOC);
+$grand_total_vouchers = (int)($kpi_row['voucher_cnt'] ?? 0);
+$grand_total_amount   = (float)($kpi_row['total_amt'] ?? 0);
+
+$items_kpi_sql = "SELECT
+                    COUNT(si.id) AS item_cnt,
+                    COALESCE(SUM(CASE WHEN COALESCE(p.boxes_per_carton, 1) > 1 THEN FLOOR(si.quantity / p.boxes_per_carton) ELSE 0 END), 0) AS ctn_cnt,
+                    COALESCE(SUM(CASE WHEN COALESCE(p.boxes_per_carton, 1) > 1 THEN MOD(si.quantity, p.boxes_per_carton) ELSE si.quantity END), 0) AS box_cnt
+                  FROM sale_items si
+                  JOIN sales s ON si.sale_id = s.id
+                  JOIN products p ON si.product_id = p.id
+                  LEFT JOIN customers c ON s.customer_id = c.id
+                  LEFT JOIN employees e ON s.salesman_id = e.id
+                  $where_sql";
+$items_kpi_stmt = $pdo->prepare($items_kpi_sql);
+$items_kpi_stmt->execute($params);
+$items_kpi_row = $items_kpi_stmt->fetch(PDO::FETCH_ASSOC);
+$grand_total_items   = (int)($items_kpi_row['item_cnt'] ?? 0);
+$grand_total_cartons = (int)($items_kpi_row['ctn_cnt'] ?? 0);
+$grand_total_boxes   = (int)($items_kpi_row['box_cnt'] ?? 0);
+
+$total_pages = $show_all ? 1 : max(1, (int)ceil($grand_total_vouchers / $per_page));
+if ($page > $total_pages) $page = $total_pages;
+$offset = ($page - 1) * $per_page;
+
+// 2. Fetch paginated sales headers (or all if show_all=1)
 $sql = "SELECT 
             s.id AS sale_id,
             s.invoice_no,
@@ -72,221 +157,163 @@ $sql = "SELECT
         LEFT JOIN customers c ON s.customer_id = c.id
         LEFT JOIN employees e ON s.salesman_id = e.id
         LEFT JOIN users u ON s.created_by = u.id
-        WHERE s.status <> 'cancelled'";
-
-$params = [];
-
-if ($from !== '') {
-    $sql .= " AND COALESCE(s.delivery_date, s.sale_date) >= ?";
-    $params[] = $from;
+        $where_sql
+        ORDER BY COALESCE(s.delivery_date, s.sale_date) ASC, s.id ASC";
+if (!$show_all) {
+    $sql .= " LIMIT " . (int)$per_page . " OFFSET " . (int)$offset;
 }
-if ($to !== '') {
-    $sql .= " AND COALESCE(s.delivery_date, s.sale_date) <= ?";
-    $params[] = $to;
-}
-if ($area !== '') {
-    $sql .= " AND LOWER(c.area) = LOWER(?)";
-    $params[] = $area;
-} elseif ($my_areas !== null) {
-    if (empty($my_areas)) {
-        $sql .= " AND 1=0";
-    } else {
-        $in_placeholders = implode(',', array_fill(0, count($my_areas), '?'));
-        $sql .= " AND c.area IN ($in_placeholders)";
-        $params = array_merge($params, $my_areas);
-    }
-}
-if ($salesman_id > 0) {
-    $sql .= " AND s.salesman_id = ?";
-    $params[] = $salesman_id;
-}
-if (!isAdmin()) {
-    $sql .= " AND s.created_by = ?";
-    $params[] = (int)$_SESSION['user_id'];
-} elseif (!empty($ob_ids)) {
-    $sql .= " AND s.created_by IN (" . implode(',', array_fill(0, count($ob_ids), '?')) . ")";
-    $params = array_merge($params, $ob_ids);
-}
-if ($q !== '') {
-    $sql .= " AND (s.invoice_no LIKE ? OR c.full_name LIKE ? OR c.customer_no LIKE ? OR c.phone LIKE ? OR c.area LIKE ? OR e.full_name LIKE ?)";
-    $params = array_merge($params, ["%$q%", "%$q%", "%$q%", "%$q%", "%$q%", "%$q%"]);
-}
-
-$sql .= " ORDER BY COALESCE(s.delivery_date, s.sale_date) ASC, s.id ASC";
 
 $stmt = $pdo->prepare($sql);
 $stmt->execute($params);
 $sales = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
-// Compute previous_balance in PHP for speed (preserve original logic)
+// Compute previous_balance in O(N) per customer (monotonically advancing pointers)
 if (!empty($sales)) {
-    $cust_ids = array_values(array_unique(array_map(function($x){ return (int)($x['customer_id'] ?? 0); }, $sales)));
-    $cust_ids = array_filter($cust_ids, function($v){ return $v > 0; });
-    $sales_by_cust = [];
-    foreach ($sales as $srow) {
+    $cust_ids = array_values(array_unique(array_filter(array_map(function($x){ return (int)($x['customer_id'] ?? 0); }, $sales))));
+    $row_indices_by_cust = [];
+    foreach ($sales as $idx => $srow) {
+        $sales[$idx]['previous_balance'] = 0.0;
         $cid = (int)($srow['customer_id'] ?? 0);
         if ($cid > 0) {
-            if (!isset($sales_by_cust[$cid])) $sales_by_cust[$cid] = [];
-            $sales_by_cust[$cid][] = $srow;
+            $row_indices_by_cust[$cid][] = $idx;
         }
     }
     $all_sales_prev = [];
     $all_receipts_prev = [];
     $all_returns_prev = [];
     if (!empty($cust_ids)) {
-        $in_c = implode(',', array_map('intval', $cust_ids));
-        // all sales for these customers
-        $sp = $pdo->query("SELECT id, customer_id, sale_date, total_amount, COALESCE(initial_paid,0) AS initial_paid FROM sales WHERE customer_id IN ($in_c) AND status <> 'cancelled' ORDER BY sale_date ASC, id ASC");
-        if ($sp) {
-            foreach ($sp->fetchAll(PDO::FETCH_ASSOC) as $sr) {
-                $cid = (int)$sr['customer_id'];
-                if (!isset($all_sales_prev[$cid])) $all_sales_prev[$cid] = [];
-                $all_sales_prev[$cid][] = $sr;
+        foreach (array_chunk($cust_ids, 500) as $cid_chunk) {
+            $in_c = implode(',', array_map('intval', $cid_chunk));
+            $sp = $pdo->query("SELECT id, customer_id, sale_date, total_amount, COALESCE(initial_paid,0) AS initial_paid FROM sales WHERE customer_id IN ($in_c) AND status <> 'cancelled' ORDER BY sale_date ASC, id ASC");
+            if ($sp) {
+                foreach ($sp->fetchAll(PDO::FETCH_ASSOC) as $sr) {
+                    $all_sales_prev[(int)$sr['customer_id']][] = $sr;
+                }
             }
-        }
-        // all receipts
-        $rp = $pdo->query("SELECT cr.id, cr.customer_id, cr.amount, cr.receipt_date, cr.sale_id, s_receipt.sale_date AS sdate
-            FROM customer_receipts cr
-            LEFT JOIN sales s_receipt ON s_receipt.id = cr.sale_id
-            WHERE cr.customer_id IN ($in_c)");
-        if ($rp) {
-            foreach ($rp->fetchAll(PDO::FETCH_ASSOC) as $rr) {
-                $cid = (int)$rr['customer_id'];
-                if (!isset($all_receipts_prev[$cid])) $all_receipts_prev[$cid] = [];
-                $all_receipts_prev[$cid][] = $rr;
+            $rp = $pdo->query("SELECT cr.id, cr.customer_id, cr.amount, cr.receipt_date, COALESCE(cr.sale_id, 0) AS sale_id
+                FROM customer_receipts cr
+                WHERE cr.customer_id IN ($in_c)
+                ORDER BY cr.receipt_date ASC, COALESCE(cr.sale_id, 0) ASC, cr.id ASC");
+            if ($rp) {
+                foreach ($rp->fetchAll(PDO::FETCH_ASSOC) as $rr) {
+                    $all_receipts_prev[(int)$rr['customer_id']][] = $rr;
+                }
             }
-        }
-        // all completed returns affecting balance
-        $rtp = $pdo->query("SELECT sr.id, sr.customer_id, sr.total_amount, sr.return_date, sr.invoice_id, sr.sale_id
-            FROM sale_returns sr
-            WHERE sr.customer_id IN ($in_c)
-              AND sr.status = 'Completed'
-              AND sr.refund_type IN ('Credit Note','Deduct Balance','Store Credit','Adjust / Deduct Customer Balance')");
-        if ($rtp) {
-            foreach ($rtp->fetchAll(PDO::FETCH_ASSOC) as $rtr) {
-                $cid = (int)$rtr['customer_id'];
-                if (!isset($all_returns_prev[$cid])) $all_returns_prev[$cid] = [];
-                $all_returns_prev[$cid][] = $rtr;
+            $rtp = $pdo->query("SELECT sr.id, sr.customer_id, sr.total_amount, sr.return_date, COALESCE(NULLIF(sr.invoice_id, 0), sr.sale_id, 0) AS ref_sale_id
+                FROM sale_returns sr
+                WHERE sr.customer_id IN ($in_c)
+                  AND sr.status = 'Completed'
+                  AND sr.refund_type IN ('Credit Note','Deduct Balance','Store Credit','Adjust / Deduct Customer Balance')
+                ORDER BY sr.return_date ASC, COALESCE(NULLIF(sr.invoice_id, 0), sr.sale_id, 0) ASC, sr.id ASC");
+            if ($rtp) {
+                foreach ($rtp->fetchAll(PDO::FETCH_ASSOC) as $rtr) {
+                    $all_returns_prev[(int)$rtr['customer_id']][] = $rtr;
+                }
             }
         }
     }
-    // compute per customer running
-    foreach ($sales_by_cust as $cid => $rows_c) {
-        $opening = (float)($rows_c[0]['opening_balance'] ?? 0);
-        // sort all sales for this cust by date,id
-        $cust_sales_all = $all_sales_prev[$cid] ?? [];
-        // map by id
-        $sales_map = [];
-        foreach ($cust_sales_all as $cs) {
-            $sales_map[(int)$cs['id']] = $cs;
+
+    foreach ($row_indices_by_cust as $cid => $idx_list) {
+        $opening = (float)($sales[$idx_list[0]]['opening_balance'] ?? 0);
+        // Sort customer's displayed rows by (sale_date ASC, sale_id ASC) for single-pass pointer sweep
+        usort($idx_list, function($a, $b) use ($sales) {
+            $c = strcmp($sales[$a]['sale_date'], $sales[$b]['sale_date']);
+            return $c !== 0 ? $c : ((int)$sales[$a]['sale_id'] - (int)$sales[$b]['sale_id']);
+        });
+
+        $cust_sales    = $all_sales_prev[$cid] ?? [];
+        $cust_receipts = $all_receipts_prev[$cid] ?? [];
+        $cust_returns  = $all_returns_prev[$cid] ?? [];
+        $ns = count($cust_sales); $nr = count($cust_receipts); $nrt = count($cust_returns);
+        $ps = 0; $pr = 0; $prt = 0;
+        $sum_s = 0.0; $sum_r = 0.0; $sum_rt = 0.0;
+
+        foreach ($idx_list as $idx) {
+            $sdate = $sales[$idx]['sale_date'];
+            $sid   = (int)$sales[$idx]['sale_id'];
+
+            while ($ps < $ns) {
+                $cs = $cust_sales[$ps];
+                if ($cs['sale_date'] < $sdate || ($cs['sale_date'] === $sdate && (int)$cs['id'] < $sid)) {
+                    $sum_s += ((float)$cs['total_amount'] - (float)$cs['initial_paid']);
+                    $ps++;
+                } else {
+                    break;
+                }
+            }
+            while ($pr < $nr) {
+                $rr = $cust_receipts[$pr];
+                $rsale = (int)$rr['sale_id']; // 0 is < any valid sale_id >= 1
+                if ($rr['receipt_date'] < $sdate || ($rr['receipt_date'] === $sdate && $rsale < $sid)) {
+                    $sum_r += (float)$rr['amount'];
+                    $pr++;
+                } else {
+                    break;
+                }
+            }
+            while ($prt < $nrt) {
+                $rtr = $cust_returns[$prt];
+                $rtinv = (int)$rtr['ref_sale_id'];
+                if ($rtr['return_date'] < $sdate || ($rtr['return_date'] === $sdate && $rtinv < $sid)) {
+                    $sum_rt += (float)$rtr['total_amount'];
+                    $prt++;
+                } else {
+                    break;
+                }
+            }
+            $sales[$idx]['previous_balance'] = $opening + $sum_s - $sum_r - $sum_rt;
         }
-        // running balance up to point
-        $running = $opening;
-        // iterate sales in original report order? report ordered by COALESCE(delivery_date,sale_date), id ASC
-        foreach ($rows_c as &$sr) {
-            $sid = (int)$sr['sale_id'];
-            $sdate = $sr['delivery_date'] ?: $sr['sale_date'];
-            // add sales that come before this sale in that order
-            // compute by scanning all_sales_prev up to this point? easier: track last seen
-            // but to match exactly: sum of (total_amount - initial_paid) for sales_prev where (sale_date < s.sale_date OR (sale_date == s.sale_date AND id < s.id))
-            $prev_sales_total = 0;
-            foreach ($cust_sales_all as $cs) {
-                $csdate = $cs['sale_date'];
-                if ($csdate < $sr['sale_date']) {
-                    $prev_sales_total += ((float)$cs['total_amount'] - (float)$cs['initial_paid']);
-                } elseif ($csdate == $sr['sale_date'] && (int)$cs['id'] < $sid) {
-                    $prev_sales_total += ((float)$cs['total_amount'] - (float)$cs['initial_paid']);
-                }
-            }
-            $prev_receipts_total = 0;
-            foreach (($all_receipts_prev[$cid] ?? []) as $rr) {
-                $rdate = $rr['receipt_date'];
-                $rsale = (int)($rr['sale_id'] ?? 0);
-                if ($rdate < $sr['sale_date']) {
-                    $prev_receipts_total += (float)$rr['amount'];
-                } elseif ($rdate == $sr['sale_date']) {
-                    if ($rsale == 0 || $rsale < $sid) {
-                        $prev_receipts_total += (float)$rr['amount'];
-                    }
-                }
-            }
-            $prev_returns_total = 0;
-            foreach (($all_returns_prev[$cid] ?? []) as $rtr) {
-                $rtdate = $rtr['return_date'];
-                $rtinv = (int)($rtr['invoice_id'] ?: $rtr['sale_id']);
-                if ($rtdate < $sr['sale_date']) {
-                    $prev_returns_total += (float)$rtr['total_amount'];
-                } elseif ($rtdate == $sr['sale_date'] && $rtinv < $sid) {
-                    $prev_returns_total += (float)$rtr['total_amount'];
-                }
-            }
-            $sr['previous_balance'] = $opening + $prev_sales_total - $prev_receipts_total - $prev_returns_total;
-        }
-        unset($sr);
     }
-    // reindex
-    $sales_out = [];
-    foreach ($sales as $sr) {
-        $sales_out[] = $sr;
-    }
-    $sales = $sales_out;
-} else {
-    foreach ($sales as &$sr) { $sr['previous_balance'] = 0; }
-    unset($sr);
 }
 
-// Fetch items for all matched sales
+// Fetch items ONLY for the currently displayed page's sales
 $sale_ids = array_column($sales, 'sale_id');
 $items_by_sale = [];
 
 if (!empty($sale_ids)) {
-    $in_sale_ids = implode(',', array_map('intval', $sale_ids));
-    $items_sql = "SELECT 
-                    si.id,
-                    si.sale_id,
-                    si.product_id,
-                    si.quantity,
-                    si.price,
-                    si.subtotal,
-                    p.code AS product_code,
-                    p.name AS product_name,
-                    p.boxes_per_carton,
-                    p.unit
-                  FROM sale_items si
-                  JOIN products p ON si.product_id = p.id
-                  WHERE si.sale_id IN ($in_sale_ids)
-                  ORDER BY si.id ASC";
-    $items_stmt = $pdo->query($items_sql);
-    $all_items = $items_stmt->fetchAll(PDO::FETCH_ASSOC);
+    foreach (array_chunk(array_map('intval', $sale_ids), 500) as $sid_chunk) {
+        $in_sale_ids = implode(',', $sid_chunk);
+        $items_sql = "SELECT 
+                        si.id,
+                        si.sale_id,
+                        si.product_id,
+                        si.quantity,
+                        si.price,
+                        si.subtotal,
+                        p.code AS product_code,
+                        p.name AS product_name,
+                        p.boxes_per_carton,
+                        p.unit
+                      FROM sale_items si
+                      JOIN products p ON si.product_id = p.id
+                      WHERE si.sale_id IN ($in_sale_ids)
+                      ORDER BY si.id ASC";
+        $items_stmt = $pdo->query($items_sql);
+        $all_items = $items_stmt ? $items_stmt->fetchAll(PDO::FETCH_ASSOC) : [];
 
-    foreach ($all_items as $it) {
-        $sid = $it['sale_id'];
-        $bpc = max((int)($it['boxes_per_carton'] ?? 1), 1);
-        $qty = (int)$it['quantity'];
+        foreach ($all_items as $it) {
+            $sid = $it['sale_id'];
+            $bpc = max((int)($it['boxes_per_carton'] ?? 1), 1);
+            $qty = (int)$it['quantity'];
 
-        if ($bpc > 1) {
-            $cartons = intdiv($qty, $bpc);
-            $loose = $qty % $bpc;
-        } else {
-            $cartons = 0;
-            $loose = $qty;
+            if ($bpc > 1) {
+                $cartons = intdiv($qty, $bpc);
+                $loose = $qty % $bpc;
+            } else {
+                $cartons = 0;
+                $loose = $qty;
+            }
+
+            $it['cartons'] = $cartons;
+            $it['loose'] = $loose;
+            $it['bpc'] = $bpc;
+
+            $items_by_sale[$sid][] = $it;
         }
-
-        $it['cartons'] = $cartons;
-        $it['loose'] = $loose;
-        $it['bpc'] = $bpc;
-
-        $items_by_sale[$sid][] = $it;
     }
 }
 
-// Attach items to each sale and calculate totals
-$grand_total_vouchers = count($sales);
-$grand_total_items = 0;
-$grand_total_cartons = 0;
-$grand_total_boxes = 0;
-$grand_total_amount = 0;
-
+// Attach items to each displayed sale
 foreach ($sales as &$s) {
     $sid = $s['sale_id'];
     $s['items'] = $items_by_sale[$sid] ?? [];
@@ -300,7 +327,6 @@ foreach ($sales as &$s) {
         $s_cartons += $it['cartons'];
         $s_boxes += $it['loose'];
         $s_amount += (float)$it['subtotal'];
-        $grand_total_items++;
         $prod_names[] = $it['product_name'] . ' ' . $it['product_code'];
     }
 
@@ -308,10 +334,6 @@ foreach ($sales as &$s) {
     $s['total_boxes'] = $s_boxes;
     $s['calculated_amount'] = $s_amount;
     $s['product_search_blob'] = implode(' ', $prod_names);
-
-    $grand_total_cartons += $s_cartons;
-    $grand_total_boxes += $s_boxes;
-    $grand_total_amount += (float)$s['total_amount'];
 }
 unset($s);
 
@@ -347,12 +369,30 @@ if ($salesman_id > 0) {
 $area_label = $area !== '' ? $area : 'All Areas';
 
 
-$printed_by = '';
-if (!empty($_SESSION['user_id'])) {
-    $pu = $pdo->prepare("SELECT full_name FROM users WHERE id = ?");
-    $pu->execute([(int)$_SESSION['user_id']]);
-    $printed_by = (string)$pu->fetchColumn();
-}
+$printed_by = $_SESSION['user_name'] ?? '';
+$yesterday   = date('Y-m-d', strtotime('-1 day'));
+$week_start  = date('Y-m-d', strtotime('-6 days'));
+$month_start = date('Y-m-01');
+
+$build_page_url = function($target_page = 1, $want_show_all = false, $override_from = null, $override_to = null) use ($from, $to, $area, $salesman_id, $ob_ids, $q) {
+    $parts = [];
+    $f = $override_from !== null ? $override_from : $from;
+    $t = $override_to !== null ? $override_to : $to;
+    $parts[] = 'from=' . urlencode($f);
+    $parts[] = 'to=' . urlencode($t);
+    if ($area !== '') $parts[] = 'area=' . urlencode($area);
+    if ($salesman_id > 0) $parts[] = 'salesman_id=' . (int)$salesman_id;
+    foreach ($ob_ids as $oid) {
+        $parts[] = 'order_booker_id[]=' . (int)$oid;
+    }
+    if ($q !== '') $parts[] = 'q=' . urlencode($q);
+    if ($want_show_all) {
+        $parts[] = 'show_all=1';
+    } elseif ($target_page > 1) {
+        $parts[] = 'page=' . (int)$target_page;
+    }
+    return 'total_sale_invoices.php?' . implode('&', $parts);
+};
 
 require_once dirname(__DIR__, 2) . '/includes/header.php';
 ?>
@@ -372,8 +412,17 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
     <div class="d-flex flex-wrap mt-2 mt-md-0">
       <?php if (!empty($sales)): ?>
       <button type="button" class="btn btn-sm btn-primary shadow-sm mr-2" onclick="window.print()">
-        <i class="fas fa-print mr-1"></i> Print Invoices (<?=count($sales)?>)
+        <i class="fas fa-print mr-1"></i> Print <?= $show_all || $total_pages === 1 ? 'Invoices' : 'Page' ?> (<?=count($sales)?>)
       </button>
+      <?php endif; ?>
+      <?php if (!$show_all && $grand_total_vouchers > $per_page): ?>
+      <a href="<?=htmlspecialchars($build_page_url(1, true))?>" class="btn btn-sm btn-outline-primary mr-2" onclick="return confirm('Load all <?=$grand_total_vouchers?> invoices for printing? Large batches may take a few seconds to render.');">
+        <i class="fas fa-layer-group mr-1"></i> Load All (<?=$grand_total_vouchers?>)
+      </a>
+      <?php elseif ($show_all && $grand_total_vouchers > $per_page): ?>
+      <a href="<?=htmlspecialchars($build_page_url(1, false))?>" class="btn btn-sm btn-outline-secondary mr-2">
+        <i class="fas fa-list mr-1"></i> Paged View (<?=$per_page?>/page)
+      </a>
       <?php endif; ?>
       <a href="invoices.php" class="btn btn-sm btn-outline-secondary mr-2">
         <i class="fas fa-file-invoice mr-1"></i> Invoices
@@ -451,9 +500,18 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
         </div>
       </div>
 
-      <div class="d-flex justify-content-end align-items-center pt-2 border-top mt-2">
-        <a href="total_sale_invoices.php" class="btn btn-sm btn-outline-secondary mr-2"><i class="fas fa-undo mr-1"></i> Reset</a>
-        <button type="submit" class="btn btn-sm btn-primary px-3 shadow-sm"><i class="fas fa-filter mr-1"></i> Apply Filter</button>
+      <div class="d-flex flex-wrap justify-content-between align-items-center pt-2 border-top mt-2">
+        <div class="d-flex flex-wrap align-items-center mb-2 mb-sm-0">
+          <span class="small text-muted font-weight-bold mr-2">Quick Range:</span>
+          <a href="<?=htmlspecialchars($build_page_url(1, false, $today, $today))?>" class="btn btn-xs <?= ($from === $today && $to === $today) ? 'btn-primary' : 'btn-outline-secondary' ?> mr-1">Today</a>
+          <a href="<?=htmlspecialchars($build_page_url(1, false, $yesterday, $yesterday))?>" class="btn btn-xs <?= ($from === $yesterday && $to === $yesterday) ? 'btn-primary' : 'btn-outline-secondary' ?> mr-1">Yesterday</a>
+          <a href="<?=htmlspecialchars($build_page_url(1, false, $week_start, $today))?>" class="btn btn-xs <?= ($from === $week_start && $to === $today) ? 'btn-primary' : 'btn-outline-secondary' ?> mr-1">Last 7 Days</a>
+          <a href="<?=htmlspecialchars($build_page_url(1, false, $month_start, $today))?>" class="btn btn-xs <?= ($from === $month_start && $to === $today) ? 'btn-primary' : 'btn-outline-secondary' ?> mr-1">This Month</a>
+        </div>
+        <div>
+          <a href="total_sale_invoices.php" class="btn btn-sm btn-outline-secondary mr-2"><i class="fas fa-undo mr-1"></i> Reset</a>
+          <button type="submit" class="btn btn-sm btn-primary px-3 shadow-sm"><i class="fas fa-filter mr-1"></i> Apply Filter</button>
+        </div>
       </div>
     </form>
 
@@ -540,17 +598,31 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
       </div>
     </div>
 
-    <!-- Live on-screen search filter -->
+    <!-- Live on-screen search filter + Pagination Summary -->
     <?php if (!empty($sales)): ?>
+    <?php
+      $range_start = $show_all ? 1 : ($offset + 1);
+      $range_end   = $show_all ? $grand_total_vouchers : min($grand_total_vouchers, $offset + count($sales));
+    ?>
     <div class="d-flex flex-wrap justify-content-between align-items-center mb-3 p-2 bg-white rounded border d-print-none shadow-sm">
-      <div class="d-flex align-items-center" style="max-width: 380px; width: 100%;">
+      <div class="d-flex align-items-center mb-2 mb-md-0" style="max-width: 380px; width: 100%;">
         <div class="input-group input-group-sm">
           <div class="input-group-prepend"><span class="input-group-text bg-white border-right-0"><i class="fas fa-search text-muted"></i></span></div>
-          <input type="text" id="liveVoucherSearch" class="form-control border-left-0" placeholder="Type customer, product, invoice, salesman...">
+          <input type="text" id="liveVoucherSearch" class="form-control border-left-0" placeholder="Filter visible vouchers...">
           <div class="input-group-append">
             <button class="btn btn-outline-secondary" type="button" id="clearLiveSearch" title="Clear"><i class="fas fa-times"></i></button>
           </div>
         </div>
+      </div>
+      <div class="d-flex flex-wrap align-items-center small text-muted">
+        <span class="mr-2">Showing <strong class="text-dark"><?=$range_start?>&ndash;<?=$range_end?></strong> of <strong class="text-dark"><?=$grand_total_vouchers?></strong> vouchers</span>
+        <?php if (!$show_all && $total_pages > 1): ?>
+          <div class="btn-group btn-group-sm mr-2">
+            <a href="<?=htmlspecialchars($build_page_url(max(1, $page - 1)))?>" class="btn btn-outline-secondary <?= $page <= 1 ? 'disabled' : '' ?>"><i class="fas fa-chevron-left"></i> Prev</a>
+            <span class="btn btn-light border disabled font-weight-bold text-dark">Page <?=$page?> / <?=$total_pages?></span>
+            <a href="<?=htmlspecialchars($build_page_url(min($total_pages, $page + 1)))?>" class="btn btn-outline-secondary <?= $page >= $total_pages ? 'disabled' : '' ?>">Next <i class="fas fa-chevron-right"></i></a>
+          </div>
+        <?php endif; ?>
       </div>
     </div>
     <?php endif; ?>
@@ -747,6 +819,38 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
 
         <?php endforeach; ?>
       </div>
+
+      <?php if (!$show_all && $total_pages > 1): ?>
+      <nav aria-label="Vouchers pagination" class="d-print-none mt-3 mb-2 d-flex flex-wrap justify-content-between align-items-center p-2 bg-light rounded border">
+        <div class="small text-muted mb-2 mb-sm-0">
+          Showing <strong><?=$range_start?>&ndash;<?=$range_end?></strong> of <strong><?=$grand_total_vouchers?></strong> vouchers
+        </div>
+        <ul class="pagination pagination-sm mb-0">
+          <li class="page-item <?= $page <= 1 ? 'disabled' : '' ?>">
+            <a class="page-link" href="<?=htmlspecialchars($build_page_url(max(1, $page - 1)))?>">&laquo; Prev</a>
+          </li>
+          <?php
+            $p_start = max(1, $page - 2);
+            $p_end   = min($total_pages, $page + 2);
+            if ($p_start > 1) {
+                echo '<li class="page-item"><a class="page-link" href="' . htmlspecialchars($build_page_url(1)) . '">1</a></li>';
+                if ($p_start > 2) echo '<li class="page-item disabled"><span class="page-link">&hellip;</span></li>';
+            }
+            for ($pi = $p_start; $pi <= $p_end; $pi++) {
+                $active_cls = ($pi === $page) ? ' active' : '';
+                echo '<li class="page-item' . $active_cls . '"><a class="page-link" href="' . htmlspecialchars($build_page_url($pi)) . '">' . $pi . '</a></li>';
+            }
+            if ($p_end < $total_pages) {
+                if ($p_end < $total_pages - 1) echo '<li class="page-item disabled"><span class="page-link">&hellip;</span></li>';
+                echo '<li class="page-item"><a class="page-link" href="' . htmlspecialchars($build_page_url($total_pages)) . '">' . $total_pages . '</a></li>';
+            }
+          ?>
+          <li class="page-item <?= $page >= $total_pages ? 'disabled' : '' ?>">
+            <a class="page-link" href="<?=htmlspecialchars($build_page_url(min($total_pages, $page + 1)))?>">Next &raquo;</a>
+          </li>
+        </ul>
+      </nav>
+      <?php endif; ?>
 
       <!-- Printable Footer -->
       <div class="delivery-print-footer d-none d-print-block mt-4 pt-2">

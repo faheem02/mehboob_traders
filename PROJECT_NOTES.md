@@ -2423,8 +2423,117 @@ eceive_customer.php when this flag is set.
         - `php -l` passed cleanly on all 4 modified inventory files.
         - Verified live modal render on Product 1 (`PRD-001`, Makhan Wala RS 20): Opening 134 + Purchased 630 - Sold 637 + Returned 1 = Current Stock 128 Boxes (7 Ctn + 2 Loose).
 
+228. **Dashboard Today's Sales Alignment, Return Visibility & Timezone Sync** - client reported Order Booker Dashboard showed `TODAY'S SALES: 88,597.00 (19 invoice(s))` while live total sales for the day were `93,147`.
+    - **Root Causes Identified**:
+        1. **`sale_date` vs `COALESCE(delivery_date, sale_date)` mismatch (`index.php`)**: All sales pages/reports (`invoices.php`, `dsr.php`, `order_booker_invoices.php`, `sale_report.php`, `total_sale_invoices.php`) and even Monthly/Annual Revenue on `index.php` filter sales by `COALESCE(delivery_date, sale_date)`, whereas Today's Sales and the 7-day chart in `index.php` were filtering by `sale_date = CURDATE()` (booking date instead of delivery date; shop orders default `delivery_date` to `+1 day`).
+        2. **Silent return subtraction & cross-day return leakage (`index.php`)**: Dashboard `Today's Sales` queried `sale_returns` by `sr.return_date = CURDATE()` (allowing returns on older-day invoices processed today to reduce Today's Sales) and overwrote `$today_sales = max(0, $today_sales - $today_return)` without showing Gross vs Net/Returns, whereas `invoices.php` shows Gross Total Sales (`93,147`) and `Net` underneath.
+        3. **Timezone mismatch risk on live server (`includes/functions.php`, `config/db.php`)**: Neither PHP nor MySQL set `Asia/Karachi` / `+05:00`, so MySQL `CURDATE()` on live hosting could disagree with PHP `date('Y-m-d')` stored in `sale_date` / `delivery_date`.
+    - **Fixes Implemented**:
+        - `includes/functions.php`: Set `date_default_timezone_set('Asia/Karachi')` at startup.
+        - `config/db.php`: Set `$pdo->exec("SET time_zone = '+05:00'")` on PDO connection.
+        - `index.php`:
+          - Replaced `CURDATE()` with PHP-generated `$today`, `$month_start`/`$month_end`, `$year_start`/`$year_end` in prepared statements.
+          - Updated Today's Sales and 7-day chart queries to use `COALESCE(delivery_date, sale_date) = ?`, matching all sales pages/reports.
+          - Scoped Today's/Monthly/Annual sale returns to returns linked to non-cancelled invoices of the matching period (`COALESCE(s.delivery_date, s.sale_date)`).
+          - Today's Sales KPI card now displays Gross Today's Sales (`$today_sales_gross`) matching `invoices.php`'s Total Sales, and displays `Net: ... (-Ret: ...)` underneath whenever returns exist (`$today_return > 0`). Monthly Revenue card similarly shows `Gross: ... (-Ret: ...)` when returns exist.
+    - **Verification**:
+        - `php -l config/db.php`, `includes/functions.php`, and `index.php` passed with 0 errors. (XAMPP Apache/MySQL services were stopped during this check, so only syntax verification ran locally.)
+
+229. **Fixed Swapped `update()` Arguments in Customer Receipt Edit Flow** - client: "when i recieve payement and make mistake so how i can edit ?".
+    - **Inspection & Root Cause**:
+        - Customer payment receipts already support editing and deleting from **Customers -> Pay Amount** (`modules/transactions/receive_customer.php`) via the Edit button (`.btn-edit-receipt` -> `#editReceiptModal`) and Delete button (`delete_receipt`).
+        - However, `modules/transactions/receive_customer.php` line 147 had a critical bug: `update('customer_receipts', $receipt_id, [...])` swapped the `$data` array and `$id` arguments required by `update($table, $data, $id)` in `includes/functions.php`, which would fail with a fatal `TypeError` when saving edits.
+        - Audited all other `update(` calls across `modules/`; `receive_customer.php:147` was the only occurrence with swapped arguments.
+    - **Fix**:
+        - Corrected `receive_customer.php` line 147 to `update('customer_receipts', [...], $receipt_id)`.
+    - **Verification**:
+        - `php -l modules/transactions/receive_customer.php` passed with 0 errors.
+        - `node --check` passed cleanly on the extracted JS block.
+
+230. **Added Edit & Delete Support for Supplier Payments (`pay_supplier.php`)** - client: "and what about supplier?".
+    - **Finding**: `modules/transactions/pay_supplier.php` previously only allowed creating supplier payments, with no edit or delete actions in the "All Payments" table, and had no ledger reversal helper. Additionally, `cash_book` / `bank_transactions` outflows used `$supplier_id` as `reference_id` (and could combine split invoice + excess rows).
+    - **Backend (`includes/functions.php`)**:
+        - Added `removeSupplierPaymentLedger($pdo, $payment)` mirroring `removeCustomerReceiptLedger()`: reverses `cash_book` (`transaction_type = 'outflow'`) and `bank_transactions` (`transaction_type = 'withdrawal'`, restoring `bank_accounts.current_balance`), supporting both per-payment `reference_id = payment.id` and legacy `reference_id = supplier_id` (including proportional reduction if a legacy split payment shares one ledger row), then recomputes `cash_book_daily` chain.
+    - **AJAX & UI (`ajax_supplier_purchase_due.php`, `pay_supplier.php`)**:
+        - Updated `ajax_supplier_purchase_due.php` to support `include_purchase_id` so the currently linked purchase invoice appears in the Edit modal even when already fully paid.
+        - Updated new payment inserts in `pay_supplier.php` to record `reference_id = $pid` (per `supplier_payments.id`) on each cash/bank outflow.
+        - Added `edit_payment` and `delete_payment` POST handlers calling `removeSupplierPaymentLedger()`, `syncSupplierPurchasePayments()`, and `updateSupplierBalance()`, with activity logs.
+        - Added **Action** column (`Edit` button opening `#editPayModal` + `Delete` form button) to `#payHistoryTable` on `pay_supplier.php`.
+    - **Verification**:
+        - `php -l includes/functions.php`, `modules/transactions/ajax_supplier_purchase_due.php`, and `modules/transactions/pay_supplier.php` passed with 0 errors.
+        - `node --check` passed cleanly on the extracted JS block from `pay_supplier.php`. (XAMPP Apache/MySQL services remained stopped locally.)
+
+231. **Performance & Session-Lock Optimization for `modules/sales/total_sale_invoices.php`** - client reported `Total Sale Invoices` took ~2 minutes to load and froze the rest of the application, asking to default to Today while also keeping full-month filters fast.
+    - **Root Causes Identified**:
+        1. **No default date range**: Opening `total_sale_invoices.php` with empty `$from`/`$to` loaded every historical invoice and every `sale_items` row in the database into thousands of multi-table HTML voucher boxes.
+        2. **PHP session lock**: `session_start()` in `includes/auth.php` kept an exclusive disk lock on the session file during the entire slow query + render, causing all other tabs/requests for the same user to hang until the page finished.
+        3. **Quadratic $O(N^2)$ `previous_balance` calculation**: For every single invoice of a customer, PHP re-scanned all prior sales, receipts, and returns for that customer from index 0.
+        4. **Unpaginated DOM render on monthly ranges**: Rendering 1,000+ vouchers (10,000+ DOM nodes) at once stalled browser rendering even when filtering 1 month.
+    - **Optimizations Implemented (`modules/sales/total_sale_invoices.php`)**:
+        - **Default to Today + Quick Range presets**: Initial page load (when no filter query params are passed) defaults `$from = $today` and `$to = $today`, with 1-click presets (`Today`, `Yesterday`, `Last 7 Days`, `This Month`).
+        - **Session lock release**: Calls `session_write_close()` right after auth checks when no flash messages need clearing, preventing any other tab from ever locking up.
+        - **SQL KPI aggregates + Pagination (`50` vouchers/page)**: KPI cards (`Vouchers`, `Total Items`, `Total Cartons`, `Loose Boxes`, `Total Bill Amount`) are computed across the entire filtered range via 2 fast SQL aggregate queries, while detailed vouchers and `sale_items` are loaded for 50 vouchers per page (with Previous/Next/page number links and an optional `Load All (N)` button when full batch printing is needed).
+        - **$O(N)$ linear-time `previous_balance` sweep**: Replaced nested customer history scans with pre-sorted arrays and monotonically advancing pointers per customer (producing identical running balances in linear time).
+    - **Verification**:
+        - `php -l modules/sales/total_sale_invoices.php` passed with 0 errors; `node --check` passed on inline JS.
+        - Live benchmark on `mehboob_live` (authenticated admin curl):
+          - Default (Today): **141 ms** (HTTP 200, 0 errors).
+          - Full month Oct 2026 (1,023 vouchers, paged 50/page): **189 ms** (HTTP 200, 0 errors).
+          - Full month Oct 2026 (`show_all=1`, all 1,023 vouchers rendered with $O(N)$ sweep): **1,422 ms** (~1.4 seconds, 0 errors).
+
+232. **Invoices Page (`invoices.php`): Default Today Date Filter & Quick Range Presets** - client: "sale invoice page me date filter bhi by default today ka laga do jese total sale invoice me lagaya he".
+    - **Updated `modules/sales/invoices.php`**:
+        - Initial page visit (no filter query parameters) now defaults `$from = $today` and `$to = $today` (`date('Y-m-d')`).
+        - Added `$has_filter_qs` check and `$make_date_url` helper so quick filter pills (`All Sales`, `Counter Sales`, `Shop Orders`), `Delivery List` link, and explicit empty dates (`All Dates` / `?from=&to=`) preserve the user's selected dates cleanly.
+        - Added 1-click **Range** preset buttons (`Today`, `Yesterday`, `7 Days`, `This Month`, `All Dates`) in the filter header alongside the `Reset` button (which resets back to Today).
+    - **Verification**:
+        - `php -l modules/sales/invoices.php` passed with 0 errors.
+        - Authenticated admin curl tests verified `invoices.php` defaults both `from` and `to` inputs to today's date (`2026-11-11`), `All Dates` (`?from=&to=`) keeps dates empty, and zero PHP warnings/errors appear.
 
 
 
 
 
+
+
+
+
+
+
+233. **Purchase Rate / Carton: optional + becomes the product rate as-is (WAC removed)** - client (13-Nov-2026): "add purchase me 'Rate / Carton' field optional chahiye agar me yaha kuch na likho to wohi price rahy jo mene add product page me di thi or jab me rate daal do to ye wala rate update ho jaye add sale me bhi yehi rate update ho jaye / products.php me Product Rates se update karty hain to rates auto change howe hote hain".
+    - **Root cause**: item 208's `applyPurchaseStockAndWac()` replaced `products.purchase_price` with a weighted average of old stock + new purchase (e.g. 20 boxes @1000 + 30 boxes @1200 -> 1120, not 1200). So rates set via Add Product / Product Rates "changed by themselves" after the next purchase, and `purchase_edit.php` re-ran the averaging on every save (re-saving an OLD purchase overwrote a newer manual rate). Sale flows never write product rates; they only snapshot `products.purchase_price` into `sale_items.cost_price`, so they showed the averaged value.
+    - **Fix**: `includes/functions.php` -> `applyPurchaseStockAndRate($pdo, $pid, $qty_boxes, $rate_ctn, $update_rate = true)` (old WAC function removed): adds stock and sets `purchase_price = rate_ctn` exactly; rate 0/blank leaves the product rate untouched.
+        - `modules/purchases/create.php`: blank/0 Rate / Carton falls back server-side to the product's current `purchase_price`; label "(Optional)", placeholder "Blank = product rate"; JS subtotal uses `data-default` (product rate) when the field is cleared.
+        - `modules/purchases/purchase_edit.php`: builds `$old_rate_map` from the old lines; blank rate falls back to the old line rate; the product rate is updated only when that line's rate actually changed (or the product is new on the purchase).
+        - Add Sale picks up the new purchase rate automatically (cost snapshot). `sale_price` is NOT touched by purchases (still set via Add/Edit Product or Product Rates).
+        - Existing product rates already averaged by WAC were NOT rewritten (11 products have odd non-round rates, e.g. Black Gold 16512); the client can correct them via Product Rates.
+    - **Verification**: `php -l` clean on the 3 files; `node --check` on the inline scripts of create/edit. E2E on throwaway product QA-TEST-RATE (bpc 10, rate 1000): blank-rate purchase -> rate stays 1000, subtotal 2000; purchase @1200 with 20 boxes in stock -> rate 1200 (old code: 1120); manual rate 1300 then re-save old purchase unchanged -> stays 1300; edit with changed rate 1250 -> 1250, stock correct (60). Deleted test purchases 36/37, items, product 235 and activity_logs 4292-4296; no cash/bank rows were created.
+234. **Product Rates modal (`products.php`) re-checked + stale-rate sync fix** - client: "product rates waly button sy rate change kar k dekha he? usmy bhi issue ho rha tha".
+    - **Live evidence (activity_logs vs products)**: rates set from Product Rates were later overwritten by item 208's WAC on the next purchase, e.g. Creamfillz Vanilla set 5970 (3-Oct) -> 5664 by 5-Oct -> client set 5970 again; Choran/Aam Rus/Hajmola/Khopra candy set 3060 -> now 3050; Ice Lolli 3150 -> 3108; Minis Chew 4250 -> 4180 (all had purchases after the manual edit). Fixed by item 233; the endpoint `ajax_product_update_rate.php` itself was correct. Those 6 products still hold the averaged value - client should re-set them.
+    - **UI bug fixed**: saving via the purchase-rate pen icon updated the main table but NOT the already-rendered Product Rates modal, so reopening the modal showed the old rate (looked like the rate reverted). `#rateSaveBtn` success now also updates `.bulk-rate-input` (`data('current')` + value) and `.bulk-current-rate-text` for `purchase_price`.
+    - **Verification**: real-browser test via headless Edge + CDP (node script in scratchpad) on throwaway product QA-TEST-RATE: modal row Save 1111 -> DB 1111 + main table updated; Save All Changed 1222 -> DB 1222; pen 1333 -> DB 1333 and modal now shows 1333; sale pen 1450 leaves purchase rate 1333; then blank-rate purchase -> stays 1333, purchase @1500 with 20 boxes in stock -> 1500 (not averaged); Add Sale search returns sale_price 1450. Deleted product 236, purchases 38/39 + items, activity_logs 4297-4302; no cash rows.
+235. **"Rates change after sale entries" investigated - sales never write product rates** - client: "jab me 'Product Purchase Rates (Cost for Profit)' yaha sy rate update karta ho us k bad jab sale ki entries karta hoo to kuch products k rate jo mene update kiye thy wo change howe hoty hain".
+    - **Code audit**: no sale path (index/sale_edit/dsr/sale_delete/returns/refund) writes `products.purchase_price`/`sale_price` (only `stock_quantity`); no DB triggers/events. The only automatic rate writer was the purchase WAC (fixed in item 233).
+    - **Data audit** (manual rate logs vs `sale_items.purchase_price` snapshot, excluding windows with a purchase in between): 28-Sep..4-Oct sales show a later rate because of item 180's one-time backfill (it froze all old sale_items at the product rate of the backfill day, e.g. Kims Tiki set 2330 on 27-Sep but 28-Sep..2-Oct sales hold 2230 set on 3-Oct). From 5-Oct onward ~2,400 sale lines checked, 0 mismatches. Remaining real cause = purchases averaging the rate (item 208 WAC).
+    - **Design reminders for the client**: each sale freezes the cost at entry time; editing an existing sale (`sale_edit.php`, DSR edit) keeps its old cost snapshot; reports (DSR/profit) for sales entered before a rate update show the old cost by design (item 180).
+    - **Local DB note**: `mehboob_live` here has almost no sales after 15-Oct, so if the client runs a separate hosted copy it still has the WAC code until `includes/functions.php`, `modules/purchases/create.php`, `modules/purchases/purchase_edit.php`, `modules/inventory/products.php` are uploaded.
+    - **Verification**: real-browser (headless Edge/CDP) Product Rates "Save All Changed" 1000 -> 1250 on throwaway product, then credit sale (12 boxes @110) via `sales/index.php`: snapshot purchase_price 1250 / cost 125 per box, product rate stayed 1250 in DB, products table and modal. Reversed via `sale_delete.php` (stock back to 50, no cash rows, customer balance 0), then deleted product 237, customer 736 and activity_logs 4303-4305.
+236. **Live site (mehboobtraders.site) read-only check** - client gave live admin login (credentials NOT stored here; ask the client). Only GET requests were made; nothing was saved on live.
+    - **Deployed code is still the old version**: New Purchase shows "Rate / Carton" without "(Optional)"; products.php lacks the item-234 modal sync. So live still runs the item-208 WAC averaging.
+    - **Live data confirms the bug**: compared each product's rate (Product Rates modal) with its purchase history (`ajax_product_view.php`): 241 products, 203 with purchases. 18 rates carry paisa decimals that only WAC produces, all purchased in Nov 2026 (e.g. BiskoBall 4424.05 after purchases at 4400/4440; Creamfillz Vanilla 5841.23; Khata Saeb 4356.52; ABC Candyland Jelly 4675.43; Sakanjve Candy Jar 3378.18). Many other products differ from the last purchase by round amounts (e.g. Kake 4520 vs 4500) which look like deliberate manual rates, not a bug.
+    - **Deploy caution**: local `includes/functions.php` also carries older uncommitted changes besides item 233; deploying the whole file pushes those too. Safer: deploy only the `applyPurchaseStockAndRate()` swap, or verify the rest of the diff first.
+237. **Stock mismatch (ABC Candyland / Supreme / Tropic) - live investigation + Edit Product stock-overwrite fix** - client: "product stock mismatch issue physically and inventory: ABC CandyLand, Supreme, Tropic".
+    - **Live findings (read-only, product View popup data)**: live `opening_stock` is 0 for these (and all) products because item 227's backfill ran only on the local DB. The View equation therefore cannot balance: ABC 0+1032-1069+11 = -26 (shows 0), Supreme 0+2916-3335+26 = -393 (shows 0), Tropic 0+75-307+4 = -228 (shows 4). These items were sold from 27-Sep before any purchase was entered (Tropic 206 boxes, Supreme 197). Stock adjustments of 31-Oct (ABC 273->296, Supreme 0->0, Tropic 22->26) were also not part of the equation. Since the 31-Oct count the system movements reconcile (Tropic exactly 4; ABC/Supreme ~0 incl. returns). Booked orders deduct stock on booking although goods leave on delivery day (Supreme 17 boxes on the 13-Nov Delivery List) - a normal reason for physical > system during the day.
+    - **Recovered opening (formula incl. adjustments)** `opening = stock - (purchased - sold + returned + adjustments)`: Tropic 228 and ABC 3 on live match the local DB exactly; on local the formula reproduces 229/230 saved values. SQL for live (preview + guarded UPDATE of `opening_stock` only, where 0 and calc > 0) given to the developer; must be run by them on the hosted DB.
+    - **Bug fixed - `modules/inventory/product_edit.php`**: saving Edit Product wrote the form's Current Stock (snapshot from page open) into `stock_quantity`, silently undoing sales/purchases made while the form was open (client edits rates via Edit Product). Now a hidden `stock_quantity_orig` is posted; unchanged field -> live stock kept; changed field -> stock set and a `stock_adjustments` row (reason "Edit Product", system=live stock) is inserted in the same transaction; activity log mentions the stock change.
+    - **View popup (`ajax_product_view.php`)**: reconciliation strip now includes net Stock Adjustments and, for admin, shows a red "Unexplained difference" line when Opening + Purchased - Sold + Returned + Adjustments != current stock.
+    - **Verification**: php -l clean. Throwaway product (stock 50): form opened, stock changed to 45 behind it, saved with only rate change -> stock stayed 45, no adjustment; set stock 60 -> stock 60 + ADJ row diff +15; View shows adjustments and flags a deliberately introduced -25 gap. Deleted product 238, its adjustment and activity_logs 4306-4307.
+237. **Expense Actions, Invoice Quantities, and Customer Credit Date Filter** - client: requested Edit/Delete buttons on the All Expenses page, total sale quantity on Invoices, and a date filter on Customer Credits.
+    - `modules/expenses/index.php` already has Edit and Delete actions for manual expenses; editing/deleting reverses and reapplies/removes linked cash/bank ledger effects. Salary entries retain dedicated salary slip/manage actions.
+    - `modules/sales/invoices.php`: each invoice now shows total boxes sold plus carton-equivalent quantity calculated using each product's `boxes_per_carton`; empty/search-result row spans updated for the added column.
+    - `modules/customers/customer_credits.php`: From/To date filters scope the customer list to customers with sales in that period and count due invoices from the selected period. Customer balance remains the current outstanding balance. Filters work with Order Booker and Area selection.
+    - Verification: PHP lint passed for `modules/sales/invoices.php` and `modules/customers/customer_credits.php`.
+
+238. **Invoices: Total Cartons KPI card** - client: add a card showing total cartons on modules/sales/invoices.php. Added Total Cartons card using each sale's 	otal_quantity_cartons calculation; excludes cancelled invoices like the other sales KPIs and updates with live invoice search. Verification: php -l modules/sales/invoices.php clean.
+
+239. **Dashboard vs Delivery Loading Sheet totals aligned** - client showed Inam Butt's dashboard at PKR 95,417 and Delivery Loading Sheet at PKR 71,590 for the same date with visible filters set to All. Dashboard previously included the booker's sales across all areas, while Loading Sheet silently limited results to assigned areas; the sheet also summed item line values while Dashboard used invoice sales.total_amount. Dashboard daily/monthly sales and return scopes now apply the booker's assigned areas. When All Products is selected, Loading Sheet Total Booking Value now sums invoice totals using its active date, area, delivery-man, and order-booker scope; product-specific filtering still totals the selected item lines. Verification: PHP lint clean for index.php and modules/sales/packlist.php; git diff --check reported no whitespace errors (only line-ending notices).

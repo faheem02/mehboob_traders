@@ -3,58 +3,103 @@ require_once 'includes/functions.php';
 $page_title = 'Dashboard';
 require_once 'includes/auth.php';
 
-// ===== TODAY =====
-$today_purchases = $pdo->query("SELECT COALESCE(SUM(total_amount),0) FROM purchases WHERE purchase_date = CURDATE() AND status <> 'cancelled'")->fetchColumn();
-$today_purchase_count = $pdo->query("SELECT COUNT(*) FROM purchases WHERE purchase_date = CURDATE() AND status <> 'cancelled'")->fetchColumn();
-if (isAdmin()) {
-    $today_sales = $pdo->query("SELECT COALESCE(SUM(total_amount),0) FROM sales WHERE sale_date = CURDATE() AND status <> 'cancelled'")->fetchColumn();
-    $today_sale_count = $pdo->query("SELECT COUNT(*) FROM sales WHERE sale_date = CURDATE() AND status <> 'cancelled'")->fetchColumn();
-    $today_return = (float)$pdo->query("SELECT COALESCE(SUM(total_amount),0) FROM sale_returns WHERE return_date = CURDATE() AND status = 'Completed'")->fetchColumn();
-    $today_sales = max(0, (float)$today_sales - $today_return);
-} else {
+// ===== TODAY / PERIOD DATES =====
+$today = date('Y-m-d');
+$month_start = date('Y-m-01');
+$month_end = date('Y-m-t');
+$year_start = date('Y-01-01');
+$year_end = date('Y-12-31');
+
+$st_tp = $pdo->prepare("SELECT COALESCE(SUM(total_amount),0) FROM purchases WHERE purchase_date = ? AND status <> 'cancelled'");
+$st_tp->execute([$today]);
+$today_purchases = $st_tp->fetchColumn();
+$st_tpc = $pdo->prepare("SELECT COUNT(*) FROM purchases WHERE purchase_date = ? AND status <> 'cancelled'");
+$st_tpc->execute([$today]);
+$today_purchase_count = $st_tpc->fetchColumn();
+
+$today_scope = "status <> 'cancelled' AND COALESCE(delivery_date, sale_date) = ?";
+$today_params = [$today];
+$today_ret_scope = "sr.status = 'Completed' AND s.status <> 'cancelled' AND COALESCE(s.delivery_date, s.sale_date) = ?";
+$today_ret_params = [$today];
+$dashboard_area_sql = '';
+$dashboard_area_params = [];
+if (!isAdmin()) {
     $uid = (int)($_SESSION['user_id'] ?? 0);
-    $st = $pdo->prepare("SELECT COALESCE(SUM(total_amount),0) FROM sales WHERE sale_date = CURDATE() AND status <> 'cancelled' AND created_by = ?");
-    $st->execute([$uid]);
-    $today_sales = (float)$st->fetchColumn();
-    $st = $pdo->prepare("SELECT COUNT(*) FROM sales WHERE sale_date = CURDATE() AND status <> 'cancelled' AND created_by = ?");
-    $st->execute([$uid]);
-    $today_sale_count = $st->fetchColumn();
-    $st_ret = $pdo->prepare("SELECT COALESCE(SUM(sr.total_amount),0) FROM sale_returns sr JOIN sales s ON s.id = COALESCE(sr.invoice_id, sr.sale_id) WHERE s.created_by = ? AND sr.return_date = CURDATE() AND sr.status = 'Completed'");
-    $st_ret->execute([$uid]);
-    $today_return = (float)$st_ret->fetchColumn();
-    $today_sales = max(0, $today_sales - $today_return);
+    $today_scope .= " AND created_by = ?";
+    $today_params[] = $uid;
+    $today_ret_scope .= " AND s.created_by = ?";
+    $today_ret_params[] = $uid;
+    $dashboard_areas = currentUserAreas($pdo);
+    if (empty($dashboard_areas)) {
+        $dashboard_area_sql = ' AND 1=0';
+    } else {
+        $area_placeholders = implode(',', array_fill(0, count($dashboard_areas), '?'));
+        $dashboard_area_sql = " AND EXISTS (SELECT 1 FROM customers dashboard_customer WHERE dashboard_customer.id = sales.customer_id AND LOWER(dashboard_customer.area) IN ($area_placeholders))";
+        $dashboard_area_params = array_map('strtolower', $dashboard_areas);
+    }
+    $today_scope .= $dashboard_area_sql;
+    $today_params = array_merge($today_params, $dashboard_area_params);
+    $today_ret_scope .= str_replace('sales.customer_id', 's.customer_id', $dashboard_area_sql);
+    $today_ret_params = array_merge($today_ret_params, $dashboard_area_params);
 }
+$st = $pdo->prepare("SELECT COALESCE(SUM(total_amount),0) FROM sales WHERE $today_scope");
+$st->execute($today_params);
+$today_sales_gross = (float)$st->fetchColumn();
+
+$st = $pdo->prepare("SELECT COUNT(*) FROM sales WHERE $today_scope");
+$st->execute($today_params);
+$today_sale_count = (int)$st->fetchColumn();
+
+$st_ret = $pdo->prepare("SELECT COALESCE(SUM(sr.total_amount),0) FROM sale_returns sr JOIN sales s ON s.id = COALESCE(sr.invoice_id, sr.sale_id) WHERE $today_ret_scope");
+$st_ret->execute($today_ret_params);
+$today_return = (float)$st_ret->fetchColumn();
+$today_sales = $today_sales_gross;
+$today_sales_net = max(0, $today_sales_gross - $today_return);
 
 $revenue_scope = "status <> 'cancelled'";
-$revenue_params = [];
-$ret_scope = "sr.status = 'Completed'";
-$ret_params = [];
+$revenue_params = [$month_start, $month_end];
+$ret_scope = "sr.status = 'Completed' AND s.status <> 'cancelled'";
+$ret_params = [$month_start, $month_end];
 if (!isAdmin()) {
+    $uid = (int)($_SESSION['user_id'] ?? 0);
     $revenue_scope .= " AND created_by = ?";
-    $revenue_params[] = (int)($_SESSION['user_id'] ?? 0);
+    $revenue_params[] = $uid;
     $ret_scope .= " AND s.created_by = ?";
-    $ret_params[] = (int)($_SESSION['user_id'] ?? 0);
+    $ret_params[] = $uid;
+    $revenue_scope .= $dashboard_area_sql;
+    $revenue_params = array_merge($revenue_params, $dashboard_area_params);
+    $ret_scope .= str_replace('sales.customer_id', 's.customer_id', $dashboard_area_sql);
+    $ret_params = array_merge($ret_params, $dashboard_area_params);
 }
-$st = $pdo->prepare("SELECT COALESCE(SUM(total_amount),0) FROM sales WHERE $revenue_scope AND COALESCE(delivery_date, sale_date) >= DATE_FORMAT(CURDATE(), '%Y-%m-01') AND COALESCE(delivery_date, sale_date) <= LAST_DAY(CURDATE())");
+$st = $pdo->prepare("SELECT COALESCE(SUM(total_amount),0) FROM sales WHERE COALESCE(delivery_date, sale_date) >= ? AND COALESCE(delivery_date, sale_date) <= ? AND $revenue_scope");
 $st->execute($revenue_params);
 $monthly_sales_gross = (float)$st->fetchColumn();
 
-$st_mret = $pdo->prepare("SELECT COALESCE(SUM(sr.total_amount),0) FROM sale_returns sr JOIN sales s ON s.id = COALESCE(sr.invoice_id, sr.sale_id) WHERE $ret_scope AND sr.return_date >= DATE_FORMAT(CURDATE(), '%Y-%m-01') AND sr.return_date <= LAST_DAY(CURDATE())");
+$st_mret = $pdo->prepare("SELECT COALESCE(SUM(sr.total_amount),0) FROM sale_returns sr JOIN sales s ON s.id = COALESCE(sr.invoice_id, sr.sale_id) WHERE COALESCE(s.delivery_date, s.sale_date) >= ? AND COALESCE(s.delivery_date, s.sale_date) <= ? AND $ret_scope");
 $st_mret->execute($ret_params);
 $monthly_returns = (float)$st_mret->fetchColumn();
 $monthly_revenue = max(0, $monthly_sales_gross - $monthly_returns);
 
 $annual_revenue = 0;
 if (isAdmin()) {
-    $st = $pdo->query("SELECT COALESCE(SUM(total_amount),0) FROM sales WHERE status <> 'cancelled' AND COALESCE(delivery_date, sale_date) >= DATE_FORMAT(CURDATE(), '%Y-01-01') AND COALESCE(delivery_date, sale_date) <= DATE_FORMAT(CURDATE(), '%Y-12-31')");
+    $st = $pdo->prepare("SELECT COALESCE(SUM(total_amount),0) FROM sales WHERE status <> 'cancelled' AND COALESCE(delivery_date, sale_date) >= ? AND COALESCE(delivery_date, sale_date) <= ?");
+    $st->execute([$year_start, $year_end]);
     $annual_gross = (float)$st->fetchColumn();
-    $annual_returns = (float)$pdo->query("SELECT COALESCE(SUM(sr.total_amount),0) FROM sale_returns sr WHERE sr.status = 'Completed' AND sr.return_date >= DATE_FORMAT(CURDATE(), '%Y-01-01') AND sr.return_date <= DATE_FORMAT(CURDATE(), '%Y-12-31')")->fetchColumn();
+    $st_aret = $pdo->prepare("SELECT COALESCE(SUM(sr.total_amount),0) FROM sale_returns sr JOIN sales s ON s.id = COALESCE(sr.invoice_id, sr.sale_id) WHERE sr.status = 'Completed' AND s.status <> 'cancelled' AND COALESCE(s.delivery_date, s.sale_date) >= ? AND COALESCE(s.delivery_date, s.sale_date) <= ?");
+    $st_aret->execute([$year_start, $year_end]);
+    $annual_returns = (float)$st_aret->fetchColumn();
     $annual_revenue = max(0, $annual_gross - $annual_returns);
 }
 
-$today_expenses = $pdo->query("SELECT COALESCE(SUM(amount),0) FROM expenses WHERE expense_date = CURDATE()")->fetchColumn();
-$today_cash_in = $pdo->query("SELECT COALESCE(SUM(amount),0) FROM cash_book WHERE transaction_date = CURDATE() AND transaction_type = 'inflow'")->fetchColumn();
-$today_cash_out = $pdo->query("SELECT COALESCE(SUM(amount),0) FROM cash_book WHERE transaction_date = CURDATE() AND transaction_type = 'outflow'")->fetchColumn();
+$st_te = $pdo->prepare("SELECT COALESCE(SUM(amount),0) FROM expenses WHERE expense_date = ?");
+$st_te->execute([$today]);
+$today_expenses = $st_te->fetchColumn();
+$st_ci = $pdo->prepare("SELECT COALESCE(SUM(amount),0) FROM cash_book WHERE transaction_date = ? AND transaction_type = 'inflow'");
+$st_ci->execute([$today]);
+$today_cash_in = $st_ci->fetchColumn();
+$st_co = $pdo->prepare("SELECT COALESCE(SUM(amount),0) FROM cash_book WHERE transaction_date = ? AND transaction_type = 'outflow'");
+$st_co->execute([$today]);
+$today_cash_out = $st_co->fetchColumn();
 
 // ===== CASH / BANK =====
 $cash_in_hand = $pdo->query("SELECT closing_balance FROM cash_book_daily ORDER BY date DESC LIMIT 1")->fetchColumn();
@@ -122,22 +167,28 @@ $recent_cash = $pdo->query("
 
 // ===== 7-DAY CHART DATA =====
 $days_labels = []; $days_sales = []; $days_purchases = [];
+$st_ds = $pdo->prepare("SELECT COALESCE(SUM(total_amount),0) FROM sales WHERE COALESCE(delivery_date, sale_date) = ? AND status <> 'cancelled'");
+$st_dp = $pdo->prepare("SELECT COALESCE(SUM(total_amount),0) FROM purchases WHERE purchase_date = ? AND status <> 'cancelled'");
 for ($i = 6; $i >= 0; $i--) {
     $d = date('Y-m-d', strtotime("-$i days"));
     $days_labels[] = date('D d', strtotime($d));
-    $days_sales[] = (float)$pdo->query("SELECT COALESCE(SUM(total_amount),0) FROM sales WHERE sale_date = '$d' AND status <> 'cancelled'")->fetchColumn();
-    $days_purchases[] = (float)$pdo->query("SELECT COALESCE(SUM(total_amount),0) FROM purchases WHERE purchase_date = '$d' AND status <> 'cancelled'")->fetchColumn();
+    $st_ds->execute([$d]);
+    $days_sales[] = (float)$st_ds->fetchColumn();
+    $st_dp->execute([$d]);
+    $days_purchases[] = (float)$st_dp->fetchColumn();
 }
 
 // ===== EXPENSE BY CATEGORY (this month) =====
-$expense_cats = $pdo->query("
+$st_ec = $pdo->prepare("
     SELECT ec.name, COALESCE(SUM(e.amount),0) AS total
     FROM expense_categories ec
-    LEFT JOIN expenses e ON e.category_id = ec.id AND e.expense_date >= DATE_FORMAT(CURDATE(), '%Y-%m-01')
+    LEFT JOIN expenses e ON e.category_id = ec.id AND e.expense_date >= ?
     GROUP BY ec.id, ec.name
     HAVING total > 0
     ORDER BY total DESC
-")->fetchAll();
+");
+$st_ec->execute([$month_start]);
+$expense_cats = $st_ec->fetchAll();
 
 require_once 'includes/header.php';
 $today_dt = date('l, d M Y');
@@ -210,6 +261,9 @@ $user_name = $_SESSION['user_name'] ?? 'Admin';
             <div class="stat-label">Today's Sales</div>
             <div class="stat-value"><?= formatCurrency($today_sales) ?></div>
             <div class="stat-sub"><i class="fas fa-shopping-bag"></i> <?= (int)$today_sale_count ?> invoice(s)</div>
+            <?php if ($today_return > 0): ?>
+            <div class="stat-sub text-dark font-weight-bold">Net: <?= formatCurrency($today_sales_net) ?> <span class="text-danger">(&minus;Ret: <?= formatCurrency($today_return) ?>)</span></div>
+            <?php endif; ?>
           </div>
           <div class="col-auto icon-circle icon-emerald"><i class="fas fa-shopping-cart"></i></div>
         </div>
@@ -275,6 +329,9 @@ $user_name = $_SESSION['user_name'] ?? 'Admin';
             <div class="stat-label">Monthly Revenue</div>
             <div class="stat-value text-success"><?= formatCurrency($monthly_revenue) ?></div>
             <div class="stat-sub"><i class="fas fa-calendar-alt"></i> Current month sales</div>
+            <?php if ($monthly_returns > 0): ?>
+            <div class="stat-sub text-muted">Gross: <?= formatCurrency($monthly_sales_gross) ?> <span class="text-danger">(&minus;Ret: <?= formatCurrency($monthly_returns) ?>)</span></div>
+            <?php endif; ?>
           </div>
           <div class="col-auto"><div class="icon-circle bg-emerald"><i class="fas fa-chart-line"></i></div></div>
         </div>
