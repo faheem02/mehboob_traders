@@ -2537,3 +2537,17 @@ eceive_customer.php when this flag is set.
 238. **Invoices: Total Cartons KPI card** - client: add a card showing total cartons on modules/sales/invoices.php. Added Total Cartons card using each sale's 	otal_quantity_cartons calculation; excludes cancelled invoices like the other sales KPIs and updates with live invoice search. Verification: php -l modules/sales/invoices.php clean.
 
 239. **Dashboard vs Delivery Loading Sheet totals aligned** - client showed Inam Butt's dashboard at PKR 95,417 and Delivery Loading Sheet at PKR 71,590 for the same date with visible filters set to All. Dashboard previously included the booker's sales across all areas, while Loading Sheet silently limited results to assigned areas; the sheet also summed item line values while Dashboard used invoice sales.total_amount. Dashboard daily/monthly sales and return scopes now apply the booker's assigned areas. When All Products is selected, Loading Sheet Total Booking Value now sums invoice totals using its active date, area, delivery-man, and order-booker scope; product-specific filtering still totals the selected item lines. Verification: PHP lint clean for index.php and modules/sales/packlist.php; git diff --check reported no whitespace errors (only line-ending notices).
+
+240. **Purchase rates remain purchase-specific; product rates are manual** - client clarified that entering a purchase rate must not change the rate shown on Products; purchase history should retain the rate paid, and product rates change only through explicit product/rate editing.
+    - `applyPurchaseStockAndRate()` now changes stock only. Both creating and editing purchases keep the entered/effective rate in `purchase_items` and never update `products.purchase_price`.
+    - Purchase details modal and printed purchase sheet now show the historical Rate / Carton alongside the saved Rate / Box and line subtotal. Future blank-rate purchases still use the current manually maintained product rate.
+    - Verification: PHP lint passed on changed PHP files; no live purchase/stock rows were changed.
+
+241. **Invoices date range chooses Booking Date or Delivery Date** - client explained that next-day deliveries make invoices appear on a different date than the day the order was booked, confusing invoice counts.
+    - Added a visible **Filter Dates By** selector to `modules/sales/invoices.php` with **Delivery Date** (default, retains the previous behavior) and **Booking Date** options. Date range filtering, invoice counts, and KPI/table data now use the selected date field; if delivery date is empty it falls back to booking date.
+    - Date mode persists across quick date ranges and sale type links.
+    - Verification: `php -l modules/sales/invoices.php` passed and `git diff --check` reported no whitespace errors; no data writes.
+
+242. **Dashboard Booking Date / Delivery Date selector for admin and order bookers** - client requested the same date-basis choice on both dashboards.
+    - Added a dashboard selector (default **Delivery Date**) for admin and order booker accounts. It changes the date basis for today's sales/count/returns, Monthly Revenue/returns, admin Annual Revenue, the admin 7-day sales chart, and Recent Sales ordering/date label. Delivery date falls back to booking date when blank.
+    - Verification: `php -l index.php` passed and `git diff --check` reported no whitespace errors; no data writes.

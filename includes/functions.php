@@ -1023,25 +1023,20 @@ function allEmployeeTypes($pdo) {
 }
 
 /**
- * Add purchased boxes to stock and (optionally) set the product's purchase rate.
- * Client rule (item 233): the Rate / Carton typed on a purchase BECOMES the product's
- * purchase rate as-is (no weighted average). A blank/zero rate leaves the product rate untouched.
+ * Add purchased boxes to stock. Purchase rates are stored on purchase_items and never
+ * overwrite the product's manually maintained purchase rate.
  *
  * @param PDO   $pdo
  * @param int   $product_id
  * @param float $qty_boxes    Number of boxes received in this purchase
- * @param float $rate_carton  Purchase rate per carton in this purchase (0 = keep current)
- * @param bool  $update_rate  false = only add stock (e.g. editing an old purchase line whose rate did not change)
+ * @param float $rate_carton  Historical purchase rate per carton (not applied to products)
+ * @param bool  $update_rate  Retained for backwards compatibility; product rates are never changed.
  */
 function applyPurchaseStockAndRate($pdo, $product_id, $qty_boxes, $rate_carton, $update_rate = true) {
     $qty_boxes = (float)$qty_boxes;
-    $rate_carton = round((float)$rate_carton, 2);
     if ($product_id <= 0) return;
 
-    if ($update_rate && $rate_carton > 0) {
-        $up = $pdo->prepare("UPDATE products SET stock_quantity = stock_quantity + ?, purchase_price = ? WHERE id = ?");
-        $up->execute([$qty_boxes, $rate_carton, $product_id]);
-    } elseif ($qty_boxes != 0) {
+    if ($qty_boxes != 0) {
         $up = $pdo->prepare("UPDATE products SET stock_quantity = stock_quantity + ? WHERE id = ?");
         $up->execute([$qty_boxes, $product_id]);
     }

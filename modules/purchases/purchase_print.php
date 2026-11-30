@@ -84,7 +84,7 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
     <div class="table-responsive">
       <table class="table table-bordered">
         <thead>
-          <tr><th>#</th><th>Product</th><th>Cartons</th><th>BPC</th><th>Loose Boxes</th><th>Total Boxes</th><th>Rate / Box</th><th>Subtotal</th></tr>
+          <tr><th>#</th><th>Product</th><th>Cartons</th><th>BPC</th><th>Loose Boxes</th><th>Total Boxes</th><th>Rate / Carton</th><th>Rate / Box</th><th>Subtotal</th></tr>
         </thead>
         <tbody>
           <?php foreach ($items as $i => $it): ?>
@@ -95,6 +95,7 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
             <td><?=(int)$it['boxes_per_carton']?></td>
             <td><?=(int)$it['loose_boxes']?></td>
             <td><?=(int)$it['quantity']?></td>
+            <td>PKR <?=formatCurrency((int)$it['cartons'] > 0 ? ((float)$it['subtotal'] - (int)$it['loose_boxes'] * (float)$it['purchase_price']) / (int)$it['cartons'] : (float)$it['purchase_price'] * (int)$it['boxes_per_carton'])?></td>
             <td>PKR <?=formatCurrency($it['purchase_price'])?></td>
             <td>PKR <?=formatCurrency($it['subtotal'])?></td>
           </tr>
@@ -108,6 +109,7 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
             <th><?= $total_loose > 0 ? (int)$total_loose . ' Box' . ($total_loose == 1 ? '' : 'es') : '0' ?></th>
             <th class="text-dark"><?= number_format($total_boxes) ?> Boxes</th>
             <th class="text-right">Total:</th>
+            <th></th>
             <th>PKR <?=formatCurrency($purchase['total_amount'])?></th>
           </tr>
           <?php if ($purchase['discount_amount'] > 0): ?>

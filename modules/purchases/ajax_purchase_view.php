@@ -60,7 +60,7 @@ $status_badge = $purchase['status'] === 'cancelled'
 <?php if (count($items)): ?>
 <div class="table-responsive mb-3">
   <table class="table table-sm table-bordered">
-    <thead class="thead-light"><tr><th>#</th><th>Product</th><th>Cartons</th><th>BPC</th><th>Loose</th><th>Total Boxes</th><th>Rate / Box</th><th>Subtotal</th></tr></thead>
+    <thead class="thead-light"><tr><th>#</th><th>Product</th><th>Cartons</th><th>BPC</th><th>Loose</th><th>Total Boxes</th><th>Rate / Carton</th><th>Rate / Box</th><th>Subtotal</th></tr></thead>
     <tbody>
       <?php foreach ($items as $i => $it): ?>
       <tr>
@@ -70,6 +70,7 @@ $status_badge = $purchase['status'] === 'cancelled'
         <td><?=(int)$it['boxes_per_carton']?></td>
         <td><?=(int)$it['loose_boxes']?></td>
         <td><?=(int)$it['quantity']?></td>
+        <td>PKR <?=formatCurrency((int)$it['cartons'] > 0 ? ((float)$it['subtotal'] - (int)$it['loose_boxes'] * (float)$it['purchase_price']) / (int)$it['cartons'] : (float)$it['purchase_price'] * (int)$it['boxes_per_carton'])?></td>
         <td>PKR <?=formatCurrency($it['purchase_price'])?></td>
         <td>PKR <?=formatCurrency($it['subtotal'])?></td>
       </tr>
@@ -83,6 +84,7 @@ $status_badge = $purchase['status'] === 'cancelled'
         <th><?= $total_loose > 0 ? (int)$total_loose . ' Box' . ($total_loose == 1 ? '' : 'es') : '0' ?></th>
         <th class="text-dark"><?= number_format($total_boxes) ?> Boxes</th>
         <th class="text-right">Total:</th>
+        <th></th>
         <th>PKR <?=formatCurrency($purchase['total_amount'])?></th>
       </tr>
     </tfoot>

@@ -103,9 +103,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
 }
 
 $today = date('Y-m-d');
-$has_filter_qs = isset($_GET['from']) || isset($_GET['to']) || isset($_GET['salesman_id']) || isset($_GET['area']) || isset($_GET['q']) || isset($_GET['sale_type']) || isset($_GET['type']) || isset($_GET['order_booker_id']);
+$has_filter_qs = isset($_GET['from']) || isset($_GET['to']) || isset($_GET['date_mode']) || isset($_GET['salesman_id']) || isset($_GET['area']) || isset($_GET['q']) || isset($_GET['sale_type']) || isset($_GET['type']) || isset($_GET['order_booker_id']);
 $from = isset($_GET['from']) ? trim($_GET['from']) : ($has_filter_qs ? '' : $today);
 $to   = isset($_GET['to'])   ? trim($_GET['to'])   : ($has_filter_qs ? '' : $today);
+$date_mode = trim($_GET['date_mode'] ?? 'delivery');
+if (!in_array($date_mode, ['booking', 'delivery'], true)) $date_mode = 'delivery';
+$filter_date_sql = $date_mode === 'booking' ? 's.sale_date' : 'COALESCE(s.delivery_date, s.sale_date)';
 $sup = $_GET['salesman_id'] ?? '';
 $area = trim($_GET['area'] ?? '');
 $q = trim($_GET['q'] ?? '');
@@ -153,8 +156,8 @@ $count_sql = "SELECT
     LEFT JOIN users u ON s.created_by = u.id
     WHERE 1=1";
 $count_params = [];
-if ($from) { $count_sql .= " AND COALESCE(s.delivery_date, s.sale_date) >= ?"; $count_params[] = $from; }
-if ($to) { $count_sql .= " AND COALESCE(s.delivery_date, s.sale_date) <= ?"; $count_params[] = $to; }
+if ($from) { $count_sql .= " AND $filter_date_sql >= ?"; $count_params[] = $from; }
+if ($to) { $count_sql .= " AND $filter_date_sql <= ?"; $count_params[] = $to; }
 if ($sup !== '') { $count_sql .= " AND s.salesman_id = ?"; $count_params[] = $sup; }
 if ($area !== '') { $count_sql .= " AND LOWER(c.area) = LOWER(?)"; $count_params[] = $area; }
 if (!isAdmin()) {
@@ -188,8 +191,8 @@ $sql = "SELECT s.*, c.full_name, c.area AS customer_area, e.full_name AS salesma
         LEFT JOIN users u ON s.created_by = u.id
         WHERE 1=1";
 $params = [];
-if ($from) { $sql .= " AND COALESCE(s.delivery_date, s.sale_date) >= ?"; $params[] = $from; }
-if ($to) { $sql .= " AND COALESCE(s.delivery_date, s.sale_date) <= ?"; $params[] = $to; }
+if ($from) { $sql .= " AND $filter_date_sql >= ?"; $params[] = $from; }
+if ($to) { $sql .= " AND $filter_date_sql <= ?"; $params[] = $to; }
 if ($sup !== '') { $sql .= " AND s.salesman_id = ?"; $params[] = $sup; }
 if ($area !== '') { $sql .= " AND LOWER(c.area) = LOWER(?)"; $params[] = $area; }
 if ($sale_type === 'counter') {
@@ -288,6 +291,7 @@ $month_start = date('Y-m-01');
 $base_filter_params = [
     'from' => $from,
     'to'   => $to,
+    'date_mode' => $date_mode,
 ];
 if ($sup !== '') $base_filter_params['salesman_id'] = $sup;
 if ($area !== '') $base_filter_params['area'] = $area;
@@ -307,10 +311,11 @@ $make_type_url = function($type_val) use ($base_filter_params, $ob_ids) {
     }
     return 'invoices.php' . ($parts ? '?' . implode('&', $parts) : '');
 };
-$make_date_url = function($new_from, $new_to) use ($sup, $area, $q, $sale_type, $ob_ids) {
+$make_date_url = function($new_from, $new_to) use ($sup, $area, $q, $sale_type, $ob_ids, $date_mode) {
     $parts = [
         'from=' . urlencode((string)$new_from),
         'to=' . urlencode((string)$new_to),
+        'date_mode=' . urlencode($date_mode),
     ];
     if ($sale_type !== '') $parts[] = 'sale_type=' . urlencode($sale_type);
     if ($sup !== '') $parts[] = 'salesman_id=' . urlencode($sup);
@@ -485,6 +490,13 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
           <div class="col-lg-2 col-md-3 col-6 mb-2 mb-lg-0">
             <label class="small font-weight-bold text-muted mb-1 d-block"><i class="far fa-calendar-alt"></i> To Date</label>
             <input type="date" name="to" class="form-control" style="height: 38px;" value="<?=htmlspecialchars($to)?>" onchange="document.getElementById('filterForm').submit();">
+          </div>
+          <div class="col-lg-2 col-md-4 col-6 mb-2 mb-lg-0">
+            <label class="small font-weight-bold text-muted mb-1 d-block"><i class="fas fa-calendar-check text-primary"></i> Filter Dates By</label>
+            <select name="date_mode" class="form-control" style="height: 38px;" onchange="document.getElementById('filterForm').submit();">
+              <option value="delivery" <?= $date_mode === 'delivery' ? 'selected' : '' ?>>Delivery Date</option>
+              <option value="booking" <?= $date_mode === 'booking' ? 'selected' : '' ?>>Booking Date</option>
+            </select>
           </div>
           <div class="col-lg-2 col-md-4 col-6 mb-2 mb-lg-0">
             <label class="small font-weight-bold text-muted mb-1 d-block"><i class="fas fa-cash-register text-warning"></i> Sale Type</label>

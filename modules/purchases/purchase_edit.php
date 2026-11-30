@@ -170,11 +170,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 'purchase_price' => round($it['per_box'], 2),
                 'subtotal' => round($it['subtotal'], 2),
             ]);
-            // Add stock back; update the product's purchase rate only if this line's rate was changed
-            // (or the product is new on this purchase), so re-saving an old purchase never overwrites a newer rate.
-            $old_r = $old_rate_map[$it['product_id']] ?? null;
-            $rate_changed = $old_r === null || abs($old_r - $it['rate_ctn']) > 0.009;
-            applyPurchaseStockAndRate($pdo, $it['product_id'], $it['qty'], $it['rate_ctn'], $rate_changed);
+            // Add stock only; product rates are maintained separately from purchase history.
+            applyPurchaseStockAndRate($pdo, $it['product_id'], $it['qty'], $it['rate_ctn']);
         }
 
         if ($paid_amount > 0) {

@@ -100,7 +100,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 'purchase_price' => round($it['per_box'], 2),
                 'subtotal' => round($it['subtotal'], 2),
             ]);
-            // Add stock; the rate entered here becomes the product's purchase rate as-is (no averaging)
+            // Add stock only; the entered rate remains on this purchase line.
             applyPurchaseStockAndRate($pdo, $it['product_id'], $it['qty'], $it['rate_ctn']);
         }
 

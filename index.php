@@ -5,6 +5,11 @@ require_once 'includes/auth.php';
 
 // ===== TODAY / PERIOD DATES =====
 $today = date('Y-m-d');
+$dashboard_date_mode = trim($_GET['date_mode'] ?? 'delivery');
+if (!in_array($dashboard_date_mode, ['booking', 'delivery'], true)) $dashboard_date_mode = 'delivery';
+$dashboard_date_expr = $dashboard_date_mode === 'booking' ? 'sale_date' : 'COALESCE(delivery_date, sale_date)';
+$dashboard_recent_date_expr = $dashboard_date_mode === 'booking' ? 's.sale_date' : 'COALESCE(s.delivery_date, s.sale_date)';
+$dashboard_ret_date_expr = $dashboard_date_mode === 'booking' ? 's.sale_date' : 'COALESCE(s.delivery_date, s.sale_date)';
 $month_start = date('Y-m-01');
 $month_end = date('Y-m-t');
 $year_start = date('Y-01-01');
@@ -17,9 +22,9 @@ $st_tpc = $pdo->prepare("SELECT COUNT(*) FROM purchases WHERE purchase_date = ? 
 $st_tpc->execute([$today]);
 $today_purchase_count = $st_tpc->fetchColumn();
 
-$today_scope = "status <> 'cancelled' AND COALESCE(delivery_date, sale_date) = ?";
+$today_scope = "status <> 'cancelled' AND $dashboard_date_expr = ?";
 $today_params = [$today];
-$today_ret_scope = "sr.status = 'Completed' AND s.status <> 'cancelled' AND COALESCE(s.delivery_date, s.sale_date) = ?";
+$today_ret_scope = "sr.status = 'Completed' AND s.status <> 'cancelled' AND $dashboard_ret_date_expr = ?";
 $today_ret_params = [$today];
 $dashboard_area_sql = '';
 $dashboard_area_params = [];
@@ -71,21 +76,21 @@ if (!isAdmin()) {
     $ret_scope .= str_replace('sales.customer_id', 's.customer_id', $dashboard_area_sql);
     $ret_params = array_merge($ret_params, $dashboard_area_params);
 }
-$st = $pdo->prepare("SELECT COALESCE(SUM(total_amount),0) FROM sales WHERE COALESCE(delivery_date, sale_date) >= ? AND COALESCE(delivery_date, sale_date) <= ? AND $revenue_scope");
+$st = $pdo->prepare("SELECT COALESCE(SUM(total_amount),0) FROM sales WHERE $dashboard_date_expr >= ? AND $dashboard_date_expr <= ? AND $revenue_scope");
 $st->execute($revenue_params);
 $monthly_sales_gross = (float)$st->fetchColumn();
 
-$st_mret = $pdo->prepare("SELECT COALESCE(SUM(sr.total_amount),0) FROM sale_returns sr JOIN sales s ON s.id = COALESCE(sr.invoice_id, sr.sale_id) WHERE COALESCE(s.delivery_date, s.sale_date) >= ? AND COALESCE(s.delivery_date, s.sale_date) <= ? AND $ret_scope");
+$st_mret = $pdo->prepare("SELECT COALESCE(SUM(sr.total_amount),0) FROM sale_returns sr JOIN sales s ON s.id = COALESCE(sr.invoice_id, sr.sale_id) WHERE $dashboard_ret_date_expr >= ? AND $dashboard_ret_date_expr <= ? AND $ret_scope");
 $st_mret->execute($ret_params);
 $monthly_returns = (float)$st_mret->fetchColumn();
 $monthly_revenue = max(0, $monthly_sales_gross - $monthly_returns);
 
 $annual_revenue = 0;
 if (isAdmin()) {
-    $st = $pdo->prepare("SELECT COALESCE(SUM(total_amount),0) FROM sales WHERE status <> 'cancelled' AND COALESCE(delivery_date, sale_date) >= ? AND COALESCE(delivery_date, sale_date) <= ?");
+    $st = $pdo->prepare("SELECT COALESCE(SUM(total_amount),0) FROM sales WHERE status <> 'cancelled' AND $dashboard_date_expr >= ? AND $dashboard_date_expr <= ?");
     $st->execute([$year_start, $year_end]);
     $annual_gross = (float)$st->fetchColumn();
-    $st_aret = $pdo->prepare("SELECT COALESCE(SUM(sr.total_amount),0) FROM sale_returns sr JOIN sales s ON s.id = COALESCE(sr.invoice_id, sr.sale_id) WHERE sr.status = 'Completed' AND s.status <> 'cancelled' AND COALESCE(s.delivery_date, s.sale_date) >= ? AND COALESCE(s.delivery_date, s.sale_date) <= ?");
+    $st_aret = $pdo->prepare("SELECT COALESCE(SUM(sr.total_amount),0) FROM sale_returns sr JOIN sales s ON s.id = COALESCE(sr.invoice_id, sr.sale_id) WHERE sr.status = 'Completed' AND s.status <> 'cancelled' AND $dashboard_ret_date_expr >= ? AND $dashboard_ret_date_expr <= ?");
     $st_aret->execute([$year_start, $year_end]);
     $annual_returns = (float)$st_aret->fetchColumn();
     $annual_revenue = max(0, $annual_gross - $annual_returns);
@@ -145,16 +150,16 @@ $recent_purchases = $pdo->query("
 
 if (isAdmin()) {
     $recent_sales = $pdo->query("
-        SELECT s.id, s.invoice_no, s.total_amount, s.paid_amount, s.due_amount, s.sale_date, c.full_name
+        SELECT s.id, s.invoice_no, s.total_amount, s.paid_amount, s.due_amount, s.sale_date, s.delivery_date, c.full_name
         FROM sales s LEFT JOIN customers c ON s.customer_id = c.id
-        WHERE s.status <> 'cancelled' ORDER BY s.id DESC LIMIT 5
+        WHERE s.status <> 'cancelled' ORDER BY $dashboard_recent_date_expr DESC, s.id DESC LIMIT 5
     ")->fetchAll();
 } else {
     $uid = (int)($_SESSION['user_id'] ?? 0);
     $st = $pdo->prepare("
-        SELECT s.id, s.invoice_no, s.total_amount, s.paid_amount, s.due_amount, s.sale_date, c.full_name
+        SELECT s.id, s.invoice_no, s.total_amount, s.paid_amount, s.due_amount, s.sale_date, s.delivery_date, c.full_name
         FROM sales s LEFT JOIN customers c ON s.customer_id = c.id
-        WHERE s.status <> 'cancelled' AND s.created_by = ? ORDER BY s.id DESC LIMIT 5
+        WHERE s.status <> 'cancelled' AND s.created_by = ? ORDER BY $dashboard_recent_date_expr DESC, s.id DESC LIMIT 5
     ");
     $st->execute([$uid]);
     $recent_sales = $st->fetchAll();
@@ -167,7 +172,7 @@ $recent_cash = $pdo->query("
 
 // ===== 7-DAY CHART DATA =====
 $days_labels = []; $days_sales = []; $days_purchases = [];
-$st_ds = $pdo->prepare("SELECT COALESCE(SUM(total_amount),0) FROM sales WHERE COALESCE(delivery_date, sale_date) = ? AND status <> 'cancelled'");
+$st_ds = $pdo->prepare("SELECT COALESCE(SUM(total_amount),0) FROM sales WHERE $dashboard_date_expr = ? AND status <> 'cancelled'");
 $st_dp = $pdo->prepare("SELECT COALESCE(SUM(total_amount),0) FROM purchases WHERE purchase_date = ? AND status <> 'cancelled'");
 for ($i = 6; $i >= 0; $i--) {
     $d = date('Y-m-d', strtotime("-$i days"));
@@ -219,6 +224,24 @@ $user_name = $_SESSION['user_name'] ?? 'Admin';
     </div>
   </div>
 </div>
+
+<?php if (isAdmin() || isSalesTeam()): ?>
+<form method="get" class="card shadow-sm mb-3 d-print-none">
+  <div class="card-body py-2 d-flex flex-wrap align-items-center justify-content-between">
+    <div class="mr-3 mb-2 mb-md-0">
+      <strong class="text-muted"><i class="fas fa-calendar-check text-primary mr-1"></i> Sales Date Filter</strong>
+      <small class="text-muted d-block">Applies to dashboard sales figures, recent sales, and chart.</small>
+    </div>
+    <div class="d-flex align-items-center">
+      <label for="dashboardDateMode" class="small font-weight-bold text-muted mb-0 mr-2">Filter by</label>
+      <select id="dashboardDateMode" name="date_mode" class="form-control form-control-sm" onchange="this.form.submit()">
+        <option value="delivery" <?= $dashboard_date_mode === 'delivery' ? 'selected' : '' ?>>Delivery Date</option>
+        <option value="booking" <?= $dashboard_date_mode === 'booking' ? 'selected' : '' ?>>Booking Date</option>
+      </select>
+    </div>
+  </div>
+</form>
+<?php endif; ?>
 
 <style>
 .dashboard-kpi-grid {
@@ -492,7 +515,7 @@ $user_name = $_SESSION['user_name'] ?? 'Admin';
             <tbody>
               <?php if (count($recent_sales)): foreach ($recent_sales as $s): ?>
                 <tr>
-                  <td class="font-weight-bold"><?= htmlspecialchars($s['invoice_no']) ?></td>
+                  <td class="font-weight-bold"><?= htmlspecialchars($s['invoice_no']) ?><small class="text-muted d-block font-weight-normal"><?= $dashboard_date_mode === 'booking' ? 'Booked: ' . formatDate($s['sale_date']) : 'Delivery: ' . formatDate($s['delivery_date'] ?: $s['sale_date']) ?></small></td>
                   <td><?= htmlspecialchars($s['full_name'] ?? 'N/A') ?></td>
                   <td class="text-right"><?= formatCurrency($s['total_amount']) ?></td>
                   <td class="text-right <?= $s['due_amount'] > 0 ? 'text-danger font-weight-bold' : 'text-success' ?>"><?= formatCurrency($s['due_amount']) ?></td>
