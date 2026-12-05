@@ -247,6 +247,75 @@ function formatDate($date) {
     return $date ? date('d-m-Y', strtotime($date)) : '-';
 }
 
+// Sale date mode for reports: 'delivery' (default) = COALESCE(delivery_date, sale_date), 'booking' = sale_date
+function saleDateMode($default = 'delivery') {
+    $m = trim($_GET['date_mode'] ?? $default);
+    return in_array($m, ['booking', 'delivery'], true) ? $m : $default;
+}
+
+// SQL expression for a sale's effective date under a mode. $alias = table alias ('' for none)
+function saleDateExpr($mode, $alias = 's') {
+    $p = $alias !== '' ? $alias . '.' : '';
+    return $mode === 'booking' ? "{$p}sale_date" : "COALESCE({$p}delivery_date, {$p}sale_date)";
+}
+
+// Effective date of a sale row (array with sale_date / delivery_date) under a mode
+function saleRowDate($row, $mode = 'delivery') {
+    if ($mode === 'booking') return $row['sale_date'] ?? null;
+    return !empty($row['delivery_date']) ? $row['delivery_date'] : ($row['sale_date'] ?? null);
+}
+
+// Stock valuation rate per BOX for each product (weighted average of what was actually paid):
+//   (opening_stock x product-page rate  +  sum of non-cancelled purchase line subtotals)
+//   / (opening_stock + purchased boxes)
+// Opening stock is valued at the Products-page purchase rate; every purchase at the rate entered on
+// that purchase. Sales do not change the rate. Falls back to the product rate when nothing was bought.
+// Used only for stock VALUE - product rates and sale cost/profit are untouched.
+function productStockCostRates($pdo) {
+    $rows = $pdo->query("
+        SELECT p.id, p.opening_stock, p.purchase_price, GREATEST(COALESCE(p.boxes_per_carton, 1), 1) AS bpc,
+               COALESCE(pq.qty, 0) AS bought_qty, COALESCE(pq.amt, 0) AS bought_amt
+        FROM products p
+        LEFT JOIN (
+            SELECT pi.product_id, SUM(pi.quantity) AS qty, SUM(pi.subtotal) AS amt
+            FROM purchase_items pi
+            JOIN purchases pu ON pu.id = pi.purchase_id
+            WHERE pu.status <> 'cancelled'
+            GROUP BY pi.product_id
+        ) pq ON pq.product_id = p.id
+    ")->fetchAll(PDO::FETCH_ASSOC);
+    $rates = [];
+    foreach ($rows as $r) {
+        $product_rate_box = (float)$r['purchase_price'] / (int)$r['bpc'];
+        $open_qty = max(0, (int)$r['opening_stock']);
+        $qty = $open_qty + (int)$r['bought_qty'];
+        $rates[(int)$r['id']] = $qty > 0
+            ? ($open_qty * $product_rate_box + (float)$r['bought_amt']) / $qty
+            : $product_rate_box;
+    }
+    return $rates;
+}
+
+// Total value of stock in hand (boxes > 0) at productStockCostRates()
+function totalStockValue($pdo) {
+    $rates = productStockCostRates($pdo);
+    $total = 0.0;
+    foreach ($pdo->query("SELECT id, stock_quantity FROM products WHERE status = 1 AND stock_quantity > 0") as $p) {
+        $total += round((int)$p['stock_quantity'] * ($rates[(int)$p['id']] ?? 0), 2); // same rounding as Stock Closing
+    }
+    return round($total, 2);
+}
+
+// <select> for Delivery Date / Booking Date mode (auto-submits its form)
+function renderDateModeSelect($mode, $extra_class = '') {
+    $d = $mode === 'delivery' ? ' selected' : '';
+    $b = $mode === 'booking' ? ' selected' : '';
+    return '<select name="date_mode" class="form-control ' . htmlspecialchars($extra_class) . '" onchange="this.form.submit()" title="Which sale date to filter by">'
+         . '<option value="delivery"' . $d . '>Delivery Date</option>'
+         . '<option value="booking"' . $b . '>Booking Date</option>'
+         . '</select>';
+}
+
 // Update supplier live balance
 // Sign: positive = we owe supplier, negative = supplier owes us
 // Invariant: balance = opening + total due on open purchases
@@ -383,7 +452,7 @@ function updateCustomerBalance($pdo, $customer_id) {
 // Sync/allocate payments and credit-note returns to customer sales invoices
 function syncCustomerSalesPayments($pdo, $customer_id) {
     if (!$customer_id) return;
-    $sales = $pdo->prepare("SELECT id, total_amount, initial_paid FROM sales WHERE customer_id = ? AND status <> 'cancelled' ORDER BY sale_date ASC, id ASC");
+    $sales = $pdo->prepare("SELECT id, total_amount, initial_paid FROM sales WHERE customer_id = ? AND status <> 'cancelled' ORDER BY COALESCE(delivery_date, sale_date) ASC, id ASC");
     $sales->execute([$customer_id]);
     $all_sales = $sales->fetchAll();
 
@@ -463,18 +532,18 @@ function getCustomerPreviousBalanceForSale($pdo, $customer_id, $sale_id = null, 
 
     $sale_id = (int)$sale_id;
     if (!$sale_date) {
-        $st = $pdo->prepare("SELECT sale_date FROM sales WHERE id = ?");
+        $st = $pdo->prepare("SELECT COALESCE(delivery_date, sale_date) FROM sales WHERE id = ?");
         $st->execute([$sale_id]);
         $sale_date = $st->fetchColumn() ?: date('Y-m-d');
     }
 
-    // 1. Earlier non-cancelled sales (total_amount - initial_paid)
+    // 1. Earlier non-cancelled sales (total_amount - initial_paid), ordered by delivery date
     $s_stmt = $pdo->prepare("
         SELECT COALESCE(SUM(total_amount - initial_paid), 0)
         FROM sales
         WHERE customer_id = ?
           AND status <> 'cancelled'
-          AND (sale_date < ? OR (sale_date = ? AND id < ?))
+          AND (COALESCE(delivery_date, sale_date) < ? OR (COALESCE(delivery_date, sale_date) = ? AND id < ?))
     ");
     $s_stmt->execute([$customer_id, $sale_date, $sale_date, $sale_id]);
     $prev_sales = (float)$s_stmt->fetchColumn();

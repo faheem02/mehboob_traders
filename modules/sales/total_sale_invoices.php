@@ -184,7 +184,7 @@ if (!empty($sales)) {
     if (!empty($cust_ids)) {
         foreach (array_chunk($cust_ids, 500) as $cid_chunk) {
             $in_c = implode(',', array_map('intval', $cid_chunk));
-            $sp = $pdo->query("SELECT id, customer_id, sale_date, total_amount, COALESCE(initial_paid,0) AS initial_paid FROM sales WHERE customer_id IN ($in_c) AND status <> 'cancelled' ORDER BY sale_date ASC, id ASC");
+            $sp = $pdo->query("SELECT id, customer_id, COALESCE(delivery_date, sale_date) AS eff_date, total_amount, COALESCE(initial_paid,0) AS initial_paid FROM sales WHERE customer_id IN ($in_c) AND status <> 'cancelled' ORDER BY COALESCE(delivery_date, sale_date) ASC, id ASC");
             if ($sp) {
                 foreach ($sp->fetchAll(PDO::FETCH_ASSOC) as $sr) {
                     $all_sales_prev[(int)$sr['customer_id']][] = $sr;
@@ -215,9 +215,9 @@ if (!empty($sales)) {
 
     foreach ($row_indices_by_cust as $cid => $idx_list) {
         $opening = (float)($sales[$idx_list[0]]['opening_balance'] ?? 0);
-        // Sort customer's displayed rows by (sale_date ASC, sale_id ASC) for single-pass pointer sweep
+        // Sort customer's displayed rows by (delivery date ASC, sale_id ASC) for single-pass pointer sweep
         usort($idx_list, function($a, $b) use ($sales) {
-            $c = strcmp($sales[$a]['sale_date'], $sales[$b]['sale_date']);
+            $c = strcmp(saleRowDate($sales[$a]), saleRowDate($sales[$b]));
             return $c !== 0 ? $c : ((int)$sales[$a]['sale_id'] - (int)$sales[$b]['sale_id']);
         });
 
@@ -229,12 +229,12 @@ if (!empty($sales)) {
         $sum_s = 0.0; $sum_r = 0.0; $sum_rt = 0.0;
 
         foreach ($idx_list as $idx) {
-            $sdate = $sales[$idx]['sale_date'];
+            $sdate = saleRowDate($sales[$idx]);
             $sid   = (int)$sales[$idx]['sale_id'];
 
             while ($ps < $ns) {
                 $cs = $cust_sales[$ps];
-                if ($cs['sale_date'] < $sdate || ($cs['sale_date'] === $sdate && (int)$cs['id'] < $sid)) {
+                if ($cs['eff_date'] < $sdate || ($cs['eff_date'] === $sdate && (int)$cs['id'] < $sid)) {
                     $sum_s += ((float)$cs['total_amount'] - (float)$cs['initial_paid']);
                     $ps++;
                 } else {

@@ -139,7 +139,7 @@ $low_stock_products = $pdo->query("
 $low_stock_count = (int)$pdo->query("SELECT COUNT(*) FROM products WHERE status = 1 AND min_stock_level > 0 AND stock_quantity <= min_stock_level")->fetchColumn();
 $out_of_stock = $pdo->query("SELECT COUNT(*) FROM products WHERE status = 1 AND stock_quantity <= 0")->fetchColumn();
 
-$stock_value = $pdo->query("SELECT COALESCE(SUM(stock_quantity * purchase_price / NULLIF(boxes_per_carton, 0)),0) FROM products WHERE status = 1")->fetchColumn();
+$stock_value = totalStockValue($pdo); // opening @ product rate + purchases @ purchase rate (average)
 
 // ===== RECENT =====
 $recent_purchases = $pdo->query("

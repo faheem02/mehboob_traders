@@ -25,7 +25,7 @@ $receipts = $receipts->fetchAll();
 
 $from_sale = !empty($_GET['from_sale']);
 
-$previous_balance = getCustomerPreviousBalanceForSale($pdo, $sale['customer_id'], $sale['id'], $sale['sale_date']);
+$previous_balance = getCustomerPreviousBalanceForSale($pdo, $sale['customer_id'], $sale['id'], $sale['delivery_date'] ?: $sale['sale_date']);
 $previous_balance_label = ($previous_balance < 0 ? '- ' : '') . 'PKR ' . formatCurrency(abs($previous_balance));
 $total_payable = round((float)$sale['due_amount'] + $previous_balance, 2);
 $total_payable_label = ($total_payable < 0 ? '- ' : '') . 'PKR ' . formatCurrency(abs($total_payable));

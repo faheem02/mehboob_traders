@@ -239,9 +239,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $cust_display_name = $customer['full_name'] ?? $counter_name;
             $inflow_desc = 'Counter sale payment: ' . $cust_display_name . ' (Invoice #' . $invoice_no . ')';
             if ($payment_method === 'bank') {
-                recordBankInflow($pdo, $sale_date, $paid_amount, $inflow_desc, 'sale', $sale_id, $_SESSION['user_id'], $bank_account_id);
+                recordBankInflow($pdo, $delivery_date, $paid_amount, $inflow_desc, 'sale', $sale_id, $_SESSION['user_id'], $bank_account_id);
             } else {
-                recordCashInflow($pdo, $sale_date, $paid_amount, $inflow_desc, 'sale', $sale_id, $_SESSION['user_id']);
+                recordCashInflow($pdo, $delivery_date, $paid_amount, $inflow_desc, 'sale', $sale_id, $_SESSION['user_id']);
             }
         }
 

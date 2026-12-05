@@ -21,8 +21,10 @@ $customer = getById('customers', $id);
 
 $opening = (float)($customer['opening_balance'] ?? 0);
 
-// Sales (increases receivable)
-$sales = $pdo->prepare("SELECT id, invoice_no, sale_date, total_amount, initial_paid, paid_amount FROM sales WHERE customer_id = ? AND status <> 'cancelled' ORDER BY sale_date ASC, id ASC");
+// Sales (increases receivable) - dated by delivery date (default) or booking date
+$date_mode = saleDateMode();
+$sale_date_sql = saleDateExpr($date_mode, '');
+$sales = $pdo->prepare("SELECT id, invoice_no, sale_date, delivery_date, $sale_date_sql AS ledger_date, total_amount, initial_paid, paid_amount FROM sales WHERE customer_id = ? AND status <> 'cancelled' ORDER BY $sale_date_sql ASC, id ASC");
 $sales->execute([$id]);
 $sales = $sales->fetchAll();
 
@@ -73,9 +75,9 @@ $sale_returns = $returns_stmt->fetchAll();
 $rows = [];
 $rows[] = ['date' => $customer['created_at'] ?? $customer['updated_at'] ?? date('Y-m-d'), 'sort' => 0, 'desc' => 'Opening Balance', 'debit' => $opening > 0 ? $opening : 0, 'credit' => $opening < 0 ? abs($opening) : 0, 'method' => '', 'type' => 'opening', 'link' => null];
 foreach ($sales as $s) {
-    $rows[] = ['date' => $s['sale_date'], 'sort' => 1, 'desc' => 'Sale #' . $s['invoice_no'], 'debit' => (float)$s['total_amount'], 'credit' => 0, 'method' => '', 'type' => 'sale', 'link' => '../sales/invoice.php?id=' . $s['id'] ];
+    $rows[] = ['date' => $s['ledger_date'], 'sort' => 1,'desc' => 'Sale #' . $s['invoice_no'], 'debit' => (float)$s['total_amount'], 'credit' => 0, 'method' => '', 'type' => 'sale', 'link' => '../sales/invoice.php?id=' . $s['id'] ];
     if ((float)($s['initial_paid'] ?? 0) > 0) {
-        $rows[] = ['date' => $s['sale_date'], 'sort' => 1.5, 'desc' => 'Cash at Sale #' . $s['invoice_no'], 'debit' => 0, 'credit' => (float)$s['initial_paid'], 'method' => 'cash', 'type' => 'receipt', 'link' => '../sales/invoice.php?id=' . $s['id'] ];
+        $rows[] = ['date' => $s['ledger_date'], 'sort' => 1.5, 'desc' => 'Cash at Sale #' . $s['invoice_no'], 'debit' => 0, 'credit' => (float)$s['initial_paid'], 'method' => 'cash', 'type' => 'receipt', 'link' => '../sales/invoice.php?id=' . $s['id'] ];
     }
 }
 foreach ($receipts as $r) {
@@ -138,6 +140,11 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
   <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
     <h6 class="mb-0"><i class="fas fa-user"></i> <?=htmlspecialchars($customer['full_name'])?> <small class="text-muted">(<?=htmlspecialchars($customer['customer_no'])?>)</small></h6>
     <div class="d-flex flex-wrap align-items-center gap-2">
+      <form method="get" class="d-flex align-items-center mb-0">
+        <input type="hidden" name="id" value="<?=$id?>">
+        <span class="small text-muted mr-2 text-nowrap">Sale Date By</span>
+        <?=renderDateModeSelect($date_mode, 'form-control-sm')?>
+      </form>
       <div class="d-flex align-items-center bg-light border rounded py-1 px-2">
         <span class="small text-muted mr-2 text-nowrap"><i class="fas fa-calendar-alt"></i> From</span>
         <input type="date" id="ledgerFrom" class="form-control form-control-sm" style="max-width:135px;" title="From date">

@@ -7,6 +7,9 @@ requireRole(['admin']);
 // ── Filters ──────────────────────────────────────────────────
 $from = trim($_GET['from'] ?? '');
 $to   = trim($_GET['to'] ?? '');
+$date_mode = saleDateMode();
+$sale_date_sql = saleDateExpr($date_mode, 's');
+$sale_date_sql_sa = saleDateExpr($date_mode, 'sa');
 
 $sale_type = trim($_GET['sale_type'] ?? '');
 if (!in_array($sale_type, ['counter', 'shop'], true)) { $sale_type = ''; }
@@ -27,7 +30,7 @@ $sql = "SELECT si.sale_id, si.product_id, si.quantity, si.price, si.subtotal,
                p.code AS product_code, p.name AS product_name,
                p.boxes_per_carton, p.purchase_price AS current_purchase_price,
                COALESCE(cat.name, 'Uncategorized') AS category_name,
-               s.invoice_no, COALESCE(s.delivery_date, s.sale_date) AS report_date,
+               s.invoice_no, {$sale_date_sql} AS report_date,
                s.created_by AS ob_id, COALESCE(u.full_name, '—') AS ob_name,
                c.area AS customer_area,
                CASE WHEN LOWER(c.area) = 'counter' THEN 1 ELSE 0 END AS is_counter
@@ -39,8 +42,8 @@ $sql = "SELECT si.sale_id, si.product_id, si.quantity, si.price, si.subtotal,
         LEFT JOIN customers c ON c.id = s.customer_id
         WHERE s.status <> 'cancelled'";
 $params = [];
-if ($from !== '') { $sql .= " AND COALESCE(s.delivery_date, s.sale_date) >= ?"; $params[] = $from; }
-if ($to !== '')   { $sql .= " AND COALESCE(s.delivery_date, s.sale_date) <= ?"; $params[] = $to; }
+if ($from !== '') { $sql .= " AND {$sale_date_sql} >= ?"; $params[] = $from; }
+if ($to !== '')   { $sql .= " AND {$sale_date_sql} <= ?"; $params[] = $to; }
 if ($sale_type === 'counter') {
     $sql .= " AND LOWER(c.area) = 'counter'";
 } elseif ($sale_type === 'shop') {
@@ -152,8 +155,8 @@ $overall_margin = $total_sale > 0 ? ($total_profit / $total_sale) * 100 : 0;
 // Invoice discounts for matching sales
 $discount_sql = "SELECT COALESCE(SUM(s.discount_amount), 0) FROM sales s WHERE s.status <> 'cancelled'";
 $discount_params = [];
-if ($from !== '') { $discount_sql .= " AND COALESCE(s.delivery_date, s.sale_date) >= ?"; $discount_params[] = $from; }
-if ($to !== '') { $discount_sql .= " AND COALESCE(s.delivery_date, s.sale_date) <= ?"; $discount_params[] = $to; }
+if ($from !== '') { $discount_sql .= " AND {$sale_date_sql} >= ?"; $discount_params[] = $from; }
+if ($to !== '') { $discount_sql .= " AND {$sale_date_sql} <= ?"; $discount_params[] = $to; }
 if ($sale_type === 'counter') { $discount_sql .= " AND s.is_counter = 1"; }
 elseif ($sale_type === 'shop') { $discount_sql .= " AND s.is_counter = 0"; }
 if ($ob_ids) {
@@ -275,6 +278,10 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
           <div class="col-lg-2 col-md-4 col-6 mb-2">
             <label class="small font-weight-bold text-muted mb-1 d-block"><i class="far fa-calendar-alt"></i> To Date</label>
             <input type="date" name="to" class="form-control" style="height: 38px;" value="<?=htmlspecialchars($to)?>" onchange="document.getElementById('itemFilterForm').submit();">
+          </div>
+          <div class="col-lg-2 col-md-4 col-6 mb-2">
+            <label class="small font-weight-bold text-muted mb-1 d-block"><i class="fas fa-truck text-primary"></i> Sale Date By</label>
+            <?=renderDateModeSelect($date_mode)?>
           </div>
           <div class="col-lg-2 col-md-4 col-6 mb-2">
             <label class="small font-weight-bold text-muted mb-1 d-block"><i class="fas fa-cash-register text-warning"></i> Sale Type</label>

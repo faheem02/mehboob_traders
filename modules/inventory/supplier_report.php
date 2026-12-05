@@ -14,6 +14,9 @@ foreach ($all_sup_ids as $sid) {
 // Filters
 $from = trim($_GET['from'] ?? '');
 $to = trim($_GET['to'] ?? '');
+$date_mode = saleDateMode();
+$sale_date_sql = saleDateExpr($date_mode, 's');
+$sale_date_sql_sa = saleDateExpr($date_mode, 'sa');
 $filter_supplier = trim($_GET['supplier_id'] ?? '');
 $status_filter = trim($_GET['status_filter'] ?? 'all'); // 'all', 'payable', 'advance', 'settled'
 $q = trim($_GET['q'] ?? '');
@@ -180,11 +183,11 @@ if ($sales_supplier_ids) {
                     AND exclusive_products.supplier_id IN (" . implode(',', array_fill(0, count($sales_supplier_ids), '?')) . ")";
     $sales_params = $sales_supplier_ids;
     if ($from !== '') {
-        $sales_sql .= " AND COALESCE(sa.delivery_date, sa.sale_date) >= ?";
+        $sales_sql .= " AND {$sale_date_sql_sa} >= ?";
         $sales_params[] = $from;
     }
     if ($to !== '') {
-        $sales_sql .= " AND COALESCE(sa.delivery_date, sa.sale_date) <= ?";
+        $sales_sql .= " AND {$sale_date_sql_sa} <= ?";
         $sales_params[] = $to;
     }
     $sales_sql .= " ORDER BY si.sale_id ASC, si.product_id ASC, si.id ASC";
@@ -260,8 +263,8 @@ $co_sales_sql = "SELECT COALESCE(SUM(s.total_amount), 0) AS total_sales,
                  FROM sales s
                  WHERE s.status <> 'cancelled'";
 $co_sales_params = [];
-if ($from !== '') { $co_sales_sql .= " AND COALESCE(s.delivery_date, s.sale_date) >= ?"; $co_sales_params[] = $from; }
-if ($to !== '') { $co_sales_sql .= " AND COALESCE(s.delivery_date, s.sale_date) <= ?"; $co_sales_params[] = $to; }
+if ($from !== '') { $co_sales_sql .= " AND {$sale_date_sql} >= ?"; $co_sales_params[] = $from; }
+if ($to !== '') { $co_sales_sql .= " AND {$sale_date_sql} <= ?"; $co_sales_params[] = $to; }
 $co_sales_stmt = $pdo->prepare($co_sales_sql);
 $co_sales_stmt->execute($co_sales_params);
 $co_sales_row = $co_sales_stmt->fetch(PDO::FETCH_ASSOC);
@@ -272,8 +275,8 @@ $co_ret_sql = "SELECT COALESCE(SUM(sr.total_amount), 0) FROM sale_returns sr
                JOIN sales s ON s.id = COALESCE(sr.invoice_id, sr.sale_id)
                WHERE sr.status = 'Completed' AND s.status <> 'cancelled'";
 $co_ret_params = [];
-if ($from !== '') { $co_ret_sql .= " AND COALESCE(s.delivery_date, s.sale_date) >= ?"; $co_ret_params[] = $from; }
-if ($to !== '') { $co_ret_sql .= " AND COALESCE(s.delivery_date, s.sale_date) <= ?"; $co_ret_params[] = $to; }
+if ($from !== '') { $co_ret_sql .= " AND {$sale_date_sql} >= ?"; $co_ret_params[] = $from; }
+if ($to !== '') { $co_ret_sql .= " AND {$sale_date_sql} <= ?"; $co_ret_params[] = $to; }
 $co_ret_stmt = $pdo->prepare($co_ret_sql);
 $co_ret_stmt->execute($co_ret_params);
 $company_total_returns = (float)$co_ret_stmt->fetchColumn();
@@ -464,6 +467,12 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
       <div class="col-md-2 col-sm-6 mb-2 mb-md-0">
         <label class="small font-weight-bold text-muted mb-1"><i class="fas fa-calendar-alt text-primary mr-1"></i> To Date</label>
         <input type="date" name="to" class="form-control form-control-sm" value="<?=htmlspecialchars($to)?>">
+      </div>
+
+      <!-- Sale Date Mode -->
+      <div class="col-md-2 col-sm-6 mb-2 mb-md-0">
+        <label class="small font-weight-bold text-muted mb-1"><i class="fas fa-truck text-primary mr-1"></i> Sale Date By</label>
+        <?=renderDateModeSelect($date_mode, 'form-control-sm')?>
       </div>
 
       <!-- Supplier Dropdown -->

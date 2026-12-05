@@ -7,6 +7,8 @@ requireRole(['admin']);
 // Date Filters (calendar range)
 $from = trim($_GET['from'] ?? '');
 $to   = trim($_GET['to'] ?? '');
+$date_mode = saleDateMode();
+$sale_date_sql = saleDateExpr($date_mode, 's');
 
 $sale_type   = trim($_GET['sale_type'] ?? '');
 if (!in_array($sale_type, ['counter', 'shop'], true)) { $sale_type = ''; }
@@ -34,11 +36,11 @@ $where_clauses = ["s.status <> 'cancelled'"];
 $params = [];
 
 if ($from !== '') {
-    $where_clauses[] = "COALESCE(s.delivery_date, s.sale_date) >= ?";
+    $where_clauses[] = "{$sale_date_sql} >= ?";
     $params[] = $from;
 }
 if ($to !== '') {
-    $where_clauses[] = "COALESCE(s.delivery_date, s.sale_date) <= ?";
+    $where_clauses[] = "{$sale_date_sql} <= ?";
     $params[] = $to;
 }
 if ($sale_type === 'counter') {
@@ -188,7 +190,7 @@ if ($tab === 'invoices') {
             GROUP BY COALESCE(sr.invoice_id, sr.sale_id)
         ) sr_cost_agg ON sr_cost_agg.sale_id = s.id
         WHERE $where_sql
-        ORDER BY COALESCE(s.delivery_date, s.sale_date) DESC, s.id DESC
+        ORDER BY {$sale_date_sql} DESC, s.id DESC
     ";
     $inv_stmt = $pdo->prepare($inv_sql);
     $inv_stmt->execute($params);
@@ -279,7 +281,7 @@ $daily_rows = [];
 if ($tab === 'daily') {
     $day_sql = "
         SELECT 
-            COALESCE(s.delivery_date, s.sale_date) AS report_date,
+            {$sale_date_sql} AS report_date,
             COUNT(DISTINCT s.id) AS invoice_count,
             COALESCE(SUM(s.total_amount), 0) - COALESCE(SUM(sr.total_amount), 0) AS net_sales,
             COALESCE(SUM(cost_agg.total_cost), 0) - COALESCE(SUM(sr_cost_agg.returned_cost), 0) AS net_cost
@@ -308,7 +310,7 @@ if ($tab === 'daily') {
             GROUP BY COALESCE(sr2.invoice_id, sr2.sale_id)
         ) sr_cost_agg ON sr_cost_agg.sale_id = s.id
         WHERE $where_sql
-        GROUP BY COALESCE(s.delivery_date, s.sale_date)
+        GROUP BY {$sale_date_sql}
         ORDER BY report_date DESC
     ";
     $day_stmt = $pdo->prepare($day_sql);
@@ -455,6 +457,10 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
           <div class="col-lg-2 col-md-4 col-6 mb-2">
             <label class="small font-weight-bold text-muted mb-1 d-block"><i class="far fa-calendar-alt"></i> To Date</label>
             <input type="date" name="to" class="form-control" style="height: 38px;" value="<?=htmlspecialchars($to)?>" onchange="document.getElementById('profitFilterForm').submit();">
+          </div>
+          <div class="col-lg-2 col-md-4 col-6 mb-2">
+            <label class="small font-weight-bold text-muted mb-1 d-block"><i class="fas fa-truck text-primary"></i> Sale Date By</label>
+            <?=renderDateModeSelect($date_mode)?>
           </div>
           <div class="col-lg-2 col-md-4 col-6 mb-2">
             <label class="small font-weight-bold text-muted mb-1 d-block"><i class="fas fa-cash-register text-warning"></i> Sale Type</label>
@@ -655,7 +661,7 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
                 <span class="badge badge-danger ml-1" style="font-size: 10px;">Return</span>
               <?php endif; ?>
             </td>
-            <td><?=formatDate($inv['delivery_date'] ?: $inv['sale_date'])?></td>
+            <td><?=formatDate(saleRowDate($inv, $date_mode))?></td>
             <td>
               <span class="font-weight-heavy text-dark"><?=htmlspecialchars($inv['customer_name'] ?? 'N/A')?></span>
               <?php if (!empty($inv['is_counter'])): ?>

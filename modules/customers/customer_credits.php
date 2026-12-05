@@ -70,6 +70,8 @@ if ($selected_ob && !empty($selected_ob['area'])) {
 $area = trim($_GET['area'] ?? '');
 $from = trim($_GET['from'] ?? '');
 $to = trim($_GET['to'] ?? '');
+$date_mode = saleDateMode();
+$sale_date_sql = saleDateExpr($date_mode, 's');
 if ($area !== '' && !in_array($area, $available_areas, true)) {
     // Check case-insensitive
     $matched_area = '';
@@ -113,8 +115,8 @@ if ($area !== '') {
 if ($from !== '' || $to !== '') {
     $sale_date_conditions = [];
     $sale_date_params = [];
-    if ($from !== '') { $sale_date_conditions[] = 'sd.sale_date >= ?'; $sale_date_params[] = $from; }
-    if ($to !== '') { $sale_date_conditions[] = 'sd.sale_date <= ?'; $sale_date_params[] = $to; }
+    if ($from !== '') { $sale_date_conditions[] = saleDateExpr($date_mode, 'sd') . ' >= ?'; $sale_date_params[] = $from; }
+    if ($to !== '') { $sale_date_conditions[] = saleDateExpr($date_mode, 'sd') . ' <= ?'; $sale_date_params[] = $to; }
     $where[] = "EXISTS (SELECT 1 FROM sales sd WHERE sd.customer_id = c.id AND sd.status <> 'cancelled' AND " . implode(' AND ', $sale_date_conditions) . ')';
     array_push($params, ...$sale_date_params);
 }
@@ -123,7 +125,7 @@ $where_clause = implode(" AND ", $where);
 
 $sql = "SELECT c.id, c.customer_no, c.full_name, c.phone, c.area, c.current_balance, c.created_by,
                COUNT(DISTINCT CASE WHEN s.due_amount > 0 THEN s.id END) AS due_invoices_cnt,
-               MAX(s.sale_date) AS last_sale_date,
+               MAX({$sale_date_sql}) AS last_sale_date,
                (
                    SELECT u.full_name
                    FROM sales s2
@@ -134,7 +136,7 @@ $sql = "SELECT c.id, c.customer_no, c.full_name, c.phone, c.area, c.current_bala
                ) AS last_booker_name
         FROM customers c
         LEFT JOIN sales s ON s.customer_id = c.id AND s.status <> 'cancelled'
-            AND (? = '' OR s.sale_date >= ?) AND (? = '' OR s.sale_date <= ?)
+            AND (? = '' OR {$sale_date_sql} >= ?) AND (? = '' OR {$sale_date_sql} <= ?)
         WHERE $where_clause
         GROUP BY c.id
         ORDER BY c.current_balance DESC, c.full_name ASC";
@@ -576,6 +578,10 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
           <div class="col-lg-2 col-md-3 col-6 mb-2">
             <label class="small font-weight-bold text-muted mb-1 d-block"><i class="far fa-calendar-alt mr-1"></i> To Date</label>
             <input type="date" name="to" class="form-control" style="height: 38px;" value="<?=htmlspecialchars($to)?>">
+          </div>
+          <div class="col-lg-2 col-md-3 col-6 mb-2">
+            <label class="small font-weight-bold text-muted mb-1 d-block"><i class="fas fa-truck text-primary mr-1"></i> Sale Date By</label>
+            <?=renderDateModeSelect($date_mode)?>
           </div>
           <div class="col-lg-3 col-md-4 col-12 mb-2">
             <label class="small font-weight-bold text-muted mb-1 d-block">

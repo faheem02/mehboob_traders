@@ -91,7 +91,7 @@ if (!empty($purch_totals['last_date'])) {
                                         COALESCE(SUM(si.quantity), 0) as boxes_cnt
                                  FROM sale_items si
                                  JOIN sales sa ON si.sale_id = sa.id
-                                 WHERE si.product_id = ? AND sa.status <> 'cancelled' AND sa.sale_date >= ?");
+                                 WHERE si.product_id = ? AND sa.status <> 'cancelled' AND COALESCE(sa.delivery_date, sa.sale_date) >= ?");
     $since_stmt->execute([$id, $purch_totals['last_date']]);
     $since_res = $since_stmt->fetch();
     if ($since_res) {
@@ -102,12 +102,12 @@ if (!empty($purch_totals['last_date'])) {
 
 // Fetch all sales ordered by date DESC
 $st = $pdo->prepare("SELECT si.quantity, si.price, si.subtotal,
-                            sa.id AS sale_id, sa.invoice_no, sa.sale_date, cu.full_name AS customer_name
+                            sa.id AS sale_id, sa.invoice_no, COALESCE(sa.delivery_date, sa.sale_date) AS sale_date, cu.full_name AS customer_name
                      FROM sale_items si
                      JOIN sales sa ON si.sale_id = sa.id
                      LEFT JOIN customers cu ON sa.customer_id = cu.id
                      WHERE si.product_id = ? AND sa.status <> 'cancelled'
-                     ORDER BY sa.sale_date DESC, sa.id DESC");
+                     ORDER BY COALESCE(sa.delivery_date, sa.sale_date) DESC, sa.id DESC");
 $st->execute([$id]);
 $all_sales = $st->fetchAll();
 $recent_sales = array_slice($all_sales, 0, 10);

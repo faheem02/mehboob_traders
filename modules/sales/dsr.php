@@ -135,9 +135,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if ($paid_amount > 0) {
                 $desc = "Sale #{$invoice_no}";
                 if ($payment_method == 'bank') {
-                    recordBankInflow($pdo, $sale_date, $paid_amount, $desc, 'sale', $sale_id, $_SESSION['user_id'], $bank_account_id);
+                    recordBankInflow($pdo, $delivery_date, $paid_amount, $desc, 'sale', $sale_id, $_SESSION['user_id'], $bank_account_id);
                 } else {
-                    recordCashInflow($pdo, $sale_date, $paid_amount, $desc, 'sale', $sale_id, $_SESSION['user_id']);
+                    recordCashInflow($pdo, $delivery_date, $paid_amount, $desc, 'sale', $sale_id, $_SESSION['user_id']);
                 }
             }
             updateCustomerBalance($pdo, $customer_id);
@@ -297,14 +297,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if ($paid_amount > 0) {
                 $desc = "Sale #{$old_sale['invoice_no']}";
                 if ($payment_method == 'bank') {
-                    recordBankInflow($pdo, $sale_date, $paid_amount, $desc, 'sale', $sale_id, $_SESSION['user_id'], $bank_account_id);
+                    recordBankInflow($pdo, $delivery_date, $paid_amount, $desc, 'sale', $sale_id, $_SESSION['user_id'], $bank_account_id);
                 } else {
-                    recordCashInflow($pdo, $sale_date, $paid_amount, $desc, 'sale', $sale_id, $_SESSION['user_id']);
+                    recordCashInflow($pdo, $delivery_date, $paid_amount, $desc, 'sale', $sale_id, $_SESSION['user_id']);
                 }
             }
 
             // 7. Recompute cash daily totals
-            foreach (array_unique(array_merge([$sale_date], $old_affected_dates)) as $d) {
+            foreach (array_unique(array_merge([$delivery_date], $old_affected_dates)) as $d) {
                 $day = $pdo->prepare("SELECT id FROM cash_book_daily WHERE date = ?");
                 $day->execute([$d]);
                 $did = $day->fetchColumn();

@@ -51,18 +51,20 @@ $count_out = 0;
 $count_low = 0;
 $count_in = 0;
 
+$stock_cost_rates = productStockCostRates($pdo);
 foreach ($products_raw as $p) {
     $boxes = (int)$p['stock_quantity'];
     $bpc = max(1, (int)$p['boxes_per_carton']);
     $cartons = ($boxes > 0) ? (int)floor($boxes / $bpc) : 0;
     $loose = ($boxes > 0) ? ($boxes % $bpc) : 0;
 
-    $purchase_ctn = (float)$p['purchase_price'];
+    // Cost = average of what was actually paid (opening @ product rate + purchases @ purchase rate)
+    $avg_cost_box = $stock_cost_rates[(int)$p['id']] ?? ((float)$p['purchase_price'] / $bpc);
     $sale_ctn = (float)$p['sale_price'];
-    $cost_per_box = round($purchase_ctn / $bpc, 2);
+    $cost_per_box = round($avg_cost_box, 2);
     $sale_per_box = round($sale_ctn / $bpc, 2);
 
-    $cost_val = ($boxes > 0) ? round($cost_per_box * $boxes, 2) : 0.0;
+    $cost_val = ($boxes > 0) ? round($avg_cost_box * $boxes, 2) : 0.0;
     $sale_val = ($boxes > 0) ? round($sale_per_box * $boxes, 2) : 0.0;
     $profit_val = $sale_val - $cost_val;
 
@@ -355,7 +357,7 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
             <th class="text-center" style="width: 110px;">Stock (Boxes)</th>
             <th style="width: 140px;">Cartons Breakdown</th>
             <?php if (isAdmin()): ?>
-            <th class="text-right" style="width: 120px;">Purchase Rate</th>
+            <th class="text-right" style="width: 120px;" title="Average of opening (product rate) + purchases (purchase rate)">Avg Purchase Rate</th>
             <?php endif; ?>
             <th class="text-right" style="width: 110px;">Sale Rate</th>
             <?php if (isAdmin()): ?>
@@ -427,7 +429,7 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
             <?php if (isAdmin()): ?>
             <td class="text-right small">
               <div class="font-weight-bold text-dark">PKR <?=formatCurrency($p['cost_per_box'])?> <small class="text-muted">/bx</small></div>
-              <small class="text-muted">Ctn: <?=formatCurrency($p['purchase_price'])?></small>
+              <small class="text-muted">Ctn: <?=formatCurrency($p['cost_per_box'] * $p['calc_bpc'])?></small>
             </td>
             <?php endif; ?>
             <td class="text-right small">
