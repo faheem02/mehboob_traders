@@ -623,6 +623,7 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
           </div>
         </div>
       </div>
+      <?php if (isAdmin()): ?>
       <div class="col-xl-2 col-md-4 col-6 mb-2">
         <div class="card border-left-info shadow-sm h-100">
           <div class="card-body py-2 px-3">
@@ -631,6 +632,7 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
           </div>
         </div>
       </div>
+      <?php endif; ?>
     </div>
 
     <div class="table-responsive">

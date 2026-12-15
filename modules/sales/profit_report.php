@@ -73,8 +73,11 @@ $kpi_sql = "
         COALESCE(SUM(sr_cost_agg.returned_cost), 0) AS total_returned_cost,
         COALESCE(SUM(s.paid_amount), 0) AS total_paid,
         COALESCE(SUM(s.due_amount), 0) AS total_due,
+        COALESCE(SUM(cost_agg.total_boxes), 0) AS gross_sold_boxes,
+        COALESCE(SUM(sr_cost_agg.returned_boxes), 0) AS returned_sold_boxes,
         COALESCE(SUM(cost_agg.total_boxes), 0) - COALESCE(SUM(sr_cost_agg.returned_boxes), 0) AS net_sold_boxes,
-        COALESCE(SUM(cost_agg.total_cartons), 0) - COALESCE(SUM(sr_cost_agg.returned_cartons), 0) AS net_sold_cartons
+        COALESCE(SUM(cost_agg.total_cartons), 0) - COALESCE(SUM(sr_cost_agg.returned_cartons), 0) AS net_sold_cartons,
+        COALESCE(SUM(cost_agg.total_cartons_equiv), 0) - COALESCE(SUM(sr_cost_agg.returned_cartons_equiv), 0) AS net_sold_cartons_equiv
     FROM sales s
     LEFT JOIN customers c ON s.customer_id = c.id
     LEFT JOIN (
@@ -87,7 +90,8 @@ $kpi_sql = "
         SELECT si.sale_id,
                SUM(COALESCE(si.cost_price, p.purchase_price / GREATEST(COALESCE(p.boxes_per_carton,1),1)) * si.quantity) AS total_cost,
                SUM(si.quantity) AS total_boxes,
-               SUM(FLOOR(si.quantity / GREATEST(COALESCE(p.boxes_per_carton,1),1))) AS total_cartons
+               SUM(FLOOR(si.quantity / GREATEST(COALESCE(p.boxes_per_carton,1),1))) AS total_cartons,
+               SUM(si.quantity / GREATEST(COALESCE(p.boxes_per_carton,1),1)) AS total_cartons_equiv
         FROM sale_items si
         JOIN products p ON si.product_id = p.id
         GROUP BY si.sale_id
@@ -96,7 +100,8 @@ $kpi_sql = "
         SELECT COALESCE(sr.invoice_id, sr.sale_id) AS sale_id,
                SUM(COALESCE(si.cost_price, p.purchase_price / GREATEST(COALESCE(p.boxes_per_carton,1),1)) * sri.quantity) AS returned_cost,
                SUM(sri.quantity) AS returned_boxes,
-               SUM(FLOOR(sri.quantity / GREATEST(COALESCE(p.boxes_per_carton,1),1))) AS returned_cartons
+               SUM(FLOOR(sri.quantity / GREATEST(COALESCE(p.boxes_per_carton,1),1))) AS returned_cartons,
+               SUM(sri.quantity / GREATEST(COALESCE(p.boxes_per_carton,1),1)) AS returned_cartons_equiv
         FROM sale_return_items sri
         JOIN sale_returns sr ON sr.id = sri.return_id
         JOIN products p ON p.id = sri.product_id
@@ -122,8 +127,11 @@ $gross_profit        = $net_sales - $net_cost;
 $gross_margin_pct    = $net_sales > 0 ? ($gross_profit / $net_sales) * 100 : 0;
 $total_paid          = (float)($kpi['total_paid'] ?? 0);
 $total_due           = (float)($kpi['total_due'] ?? 0);
-$net_sold_boxes      = (int)($kpi['net_sold_boxes'] ?? 0);
-$net_sold_cartons    = (int)($kpi['net_sold_cartons'] ?? 0);
+$gross_sold_boxes       = (int)($kpi['gross_sold_boxes'] ?? 0);
+$returned_sold_boxes    = (int)($kpi['returned_sold_boxes'] ?? 0);
+$net_sold_boxes         = max(0, (int)($kpi['net_sold_boxes'] ?? 0));
+$net_sold_cartons       = max(0, (int)($kpi['net_sold_cartons'] ?? 0));
+$net_sold_cartons_equiv = max(0, (float)($kpi['net_sold_cartons_equiv'] ?? 0));
 
 // Operating Expenses for the same period (General Expenses + Employee Salaries)
 $exp_sql = "SELECT COALESCE(SUM(amount), 0) FROM expenses WHERE 1=1";
@@ -435,6 +443,7 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
       <table class="report-summary-table mb-3">
         <tr>
           <td class="rs-cell"><span class="rs-label">Total Invoices</span><span class="rs-val"><?=number_format($total_invoices)?></span></td>
+          <td class="rs-cell"><span class="rs-label">Total Sale Quantity</span><span class="rs-val text-info"><?=number_format($net_sold_cartons_equiv, 2)?> Cartons <small class="text-muted">(<?=number_format($net_sold_boxes)?> Boxes)</small></span></td>
           <td class="rs-cell"><span class="rs-label">Net Sales</span><span class="rs-val text-primary">PKR <?=formatCurrency($net_sales)?></span></td>
           <td class="rs-cell"><span class="rs-label">Cost of Goods (COGS)</span><span class="rs-val text-muted">PKR <?=formatCurrency($net_cost)?></span></td>
           <td class="rs-cell"><span class="rs-label">Gross Profit (Margin)</span><span class="rs-val <?= $gross_profit >= 0 ? 'text-success' : 'text-danger' ?>">PKR <?=formatCurrency($gross_profit)?> (<?=number_format($gross_margin_pct, 1)?>%)</span></td>
@@ -508,7 +517,7 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
 
     <!-- Executive KPI Summary Cards Row -->
     <div class="row g-3 mb-4 d-print-none">
-      <div class="col-xl col-md-6 mb-3">
+      <div class="col-xl-4 col-md-6 mb-3">
         <div class="card border-left-primary shadow-sm h-100 kpi-stat-card">
           <div class="card-body py-3 px-3">
             <div class="d-flex justify-content-between align-items-center">
@@ -523,22 +532,37 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
         </div>
       </div>
 
-      <div class="col-xl col-md-6 mb-3">
+      <div class="col-xl-4 col-md-6 mb-3">
+        <div class="card border-left-info shadow-sm h-100 kpi-stat-card">
+          <div class="card-body py-3 px-3">
+            <div class="d-flex justify-content-between align-items-center">
+              <div>
+                <div class="text-xs font-weight-bold text-info text-uppercase mb-1">Total Sale Quantity</div>
+                <div class="h5 mb-0 font-weight-bold text-gray-800"><?=number_format($net_sold_cartons_equiv, 2)?> Cartons</div>
+                <small class="text-muted"><?=number_format($net_sold_boxes)?> Boxes<?php if ($returned_sold_boxes > 0): ?> &middot; Ret: -<?=number_format($returned_sold_boxes)?> Boxes<?php endif; ?></small>
+              </div>
+              <div class="text-info bg-light p-3 rounded-circle"><i class="fas fa-boxes fa-2x"></i></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="col-xl-4 col-md-6 mb-3">
         <div class="card border-left-secondary shadow-sm h-100 kpi-stat-card">
           <div class="card-body py-3 px-3">
             <div class="d-flex justify-content-between align-items-center">
               <div>
                 <div class="text-xs font-weight-bold text-secondary text-uppercase mb-1">Cost of Goods (COGS)</div>
                 <div class="h5 mb-0 font-weight-bold text-gray-800">PKR <?=formatCurrency($net_cost)?></div>
-                <small class="text-muted">Volume: <?=number_format($net_sold_cartons)?> Cartons (<?=number_format($net_sold_boxes)?> Boxes)</small>
+                <small class="text-muted">Purchase cost of net sold items</small>
               </div>
-              <div class="text-secondary bg-light p-3 rounded-circle"><i class="fas fa-boxes fa-2x"></i></div>
+              <div class="text-secondary bg-light p-3 rounded-circle"><i class="fas fa-tags fa-2x"></i></div>
             </div>
           </div>
         </div>
       </div>
 
-      <div class="col-xl col-md-6 mb-3">
+      <div class="col-xl-4 col-md-6 mb-3">
         <div class="card border-left-danger shadow-sm h-100 kpi-stat-card">
           <div class="card-body py-3 px-3">
             <div class="d-flex justify-content-between align-items-center">
@@ -553,7 +577,7 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
         </div>
       </div>
 
-      <div class="col-xl col-md-6 mb-3">
+      <div class="col-xl-4 col-md-6 mb-3">
         <div class="card border-left-success shadow-sm h-100 kpi-stat-card">
           <div class="card-body py-3 px-3">
             <div class="d-flex justify-content-between align-items-center">
@@ -572,7 +596,7 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
         </div>
       </div>
 
-      <div class="col-xl col-md-6 mb-3">
+      <div class="col-xl-4 col-md-6 mb-3">
         <div class="card <?= $net_profit >= 0 ? 'border-left-success' : 'border-left-danger' ?> shadow-sm h-100 kpi-stat-card">
           <div class="card-body py-3 px-3">
             <div class="d-flex justify-content-between align-items-center">

@@ -97,14 +97,32 @@ if ($cat_filter !== '') {
     $params[] = $cat_filter;
 }
 if ($q_filter !== '') {
-    $sql .= " AND (p.name LIKE ? OR p.code LIKE ?)";
+    $sql .= " AND (p.name LIKE ? OR p.code LIKE ? OR c.name LIKE ?)";
+    $params[] = "%$q_filter%";
     $params[] = "%$q_filter%";
     $params[] = "%$q_filter%";
 }
-$sql .= " ORDER BY p.name ASC";
+$sql .= " ORDER BY (c.name IS NULL) ASC, c.name ASC, p.name ASC";
 $stmt = $pdo->prepare($sql);
 $stmt->execute($params);
 $products = $stmt->fetchAll();
+
+// Group products by category for clear category-wise display & printing
+$grouped_products = [];
+foreach ($products as $p) {
+    $cat_label = trim((string)($p['cat_name'] ?? ''));
+    if ($cat_label === '') {
+        $cat_label = 'Uncategorized';
+    }
+    if (!isset($grouped_products[$cat_label])) {
+        $grouped_products[$cat_label] = [
+            'items' => [],
+            'sys_boxes' => 0,
+        ];
+    }
+    $grouped_products[$cat_label]['items'][] = $p;
+    $grouped_products[$cat_label]['sys_boxes'] += (int)$p['stock_quantity'];
+}
 
 $categories = $pdo->query("SELECT id, name FROM categories ORDER BY name")->fetchAll();
 
@@ -138,6 +156,9 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
   </div>
   <span class="badge badge-info mt-2 mt-sm-0 px-3 py-2">
     <i class="fas fa-box mr-1"></i> <?= count($products) ?> Active Products
+    <?php if (count($grouped_products) > 0): ?>
+      &middot; <?= count($grouped_products) ?> Categor<?= count($grouped_products) === 1 ? 'y' : 'ies' ?>
+    <?php endif; ?>
   </span>
 </div>
 
@@ -173,10 +194,10 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
       <?php if ($show_history): ?><input type="hidden" name="history" value="1"><?php endif; ?>
       <div class="col-md-4">
         <input type="text" name="q" class="form-control form-control-sm"
-               placeholder="Search product name or code" value="<?= htmlspecialchars($q_filter) ?>">
+               placeholder="Search product name, code, or category" value="<?= htmlspecialchars($q_filter) ?>">
       </div>
       <div class="col-md-3">
-        <select name="category_id" class="form-control form-control-sm">
+        <select name="category_id" class="form-control form-control-sm" onchange="this.form.submit()">
           <option value="">All Categories</option>
           <?php foreach ($categories as $c): ?>
           <option value="<?= $c['id'] ?>" <?= $cat_filter == $c['id'] ? 'selected' : '' ?>>
@@ -276,7 +297,30 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
               </td>
             </tr>
             <?php endif; ?>
-            <?php foreach ($products as $i => $p):
+            <?php
+            $row_num = 0;
+            foreach ($grouped_products as $cat_label => $cat_group):
+              $cat_items = $cat_group['items'];
+              $cat_count = count($cat_items);
+              $cat_sys_boxes = (int)$cat_group['sys_boxes'];
+            ?>
+            <tr class="category-group-row">
+              <td colspan="10" class="py-2">
+                <div class="d-flex flex-wrap justify-content-between align-items-center">
+                  <div>
+                    <i class="fas fa-tag text-primary mr-1 d-print-none"></i>
+                    <span class="font-weight-heavy"><?= htmlspecialchars($cat_label) ?></span>
+                    <span class="badge badge-primary ml-2 d-print-none"><?= $cat_count ?> item<?= $cat_count !== 1 ? 's' : '' ?></span>
+                    <span class="d-none d-print-inline small font-weight-normal ml-2">(<?= $cat_count ?> item<?= $cat_count !== 1 ? 's' : '' ?>)</span>
+                  </div>
+                  <small class="text-muted font-weight-bold">
+                    System Stock: <?= number_format($cat_sys_boxes) ?> Boxes
+                  </small>
+                </div>
+              </td>
+            </tr>
+            <?php foreach ($cat_items as $p):
+              $row_num++;
               $sys   = (int)$p['stock_quantity'];
               $bpc   = max(1, (int)$p['boxes_per_carton']);
               $ctns  = (int)floor($sys / $bpc);
@@ -286,10 +330,10 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
                 data-sys="<?= $sys ?>"
                 data-bpc="<?= $bpc ?>"
                 data-id="<?= $p['id'] ?>">
-              <td class="text-muted small"><?= $i + 1 ?></td>
+              <td class="text-muted small"><?= $row_num ?></td>
               <td class="small text-muted"><?= htmlspecialchars($p['code']) ?></td>
               <td class="font-weight-bold"><?= htmlspecialchars($p['name']) ?></td>
-              <td class="small"><?= htmlspecialchars($p['cat_name'] ?? '-') ?></td>
+              <td class="small"><?= htmlspecialchars($p['cat_name'] ?? 'Uncategorized') ?></td>
               <td class="text-center small"><?= $bpc ?></td>
               <td class="text-center font-weight-bold text-info"><?= $sys ?></td>
               <td class="text-center small text-muted d-print-none">
@@ -325,6 +369,7 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
                 <span class="badge badge-light">—</span>
               </td>
             </tr>
+            <?php endforeach; ?>
             <?php endforeach; ?>
           </tbody>
           <?php if ($products): ?>
@@ -564,8 +609,13 @@ $(document).ready(function(){
 });
 </script>
 
-<!-- Print styles -->
+<!-- Category group & Print styles -->
 <style>
+.category-group-row td {
+  background-color: #eef2f7;
+  color: #0f172a;
+  border-top: 2px solid #cbd5e1;
+}
 @media print {
   .sidebar, .topbar, .sidebar-overlay, .scroll-to-top,
   .d-print-none, nav, .sticky-footer { display: none !important; }
@@ -574,6 +624,17 @@ $(document).ready(function(){
   .card { box-shadow: none !important; border: 1px solid #dee2e6 !important; }
   .card-header { background: #f8f9fa !important; }
   body { font-size: 12px; }
+  .category-group-row td {
+    background-color: #e2e8f0 !important;
+    color: #000000 !important;
+    border-top: 1.5px solid #64748b !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  .category-group-row {
+    page-break-after: avoid !important;
+    break-after: avoid !important;
+  }
 }
 </style>
 
