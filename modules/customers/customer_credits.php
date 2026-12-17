@@ -4,6 +4,30 @@ $page_title = 'Customer Credits (Order Booker Wise)';
 require_once dirname(__DIR__, 2) . '/includes/auth.php';
 requireRole(['admin', 'order_booker']);
 
+// Backwards-compatible fallbacks in case customer_credits.php is deployed before includes/functions.php
+if (!function_exists('saleDateMode')) {
+    function saleDateMode($default = 'delivery') {
+        $m = trim($_GET['date_mode'] ?? $default);
+        return in_array($m, ['booking', 'delivery'], true) ? $m : $default;
+    }
+}
+if (!function_exists('saleDateExpr')) {
+    function saleDateExpr($mode, $alias = 's') {
+        $p = $alias !== '' ? $alias . '.' : '';
+        return $mode === 'booking' ? "{$p}sale_date" : "COALESCE({$p}delivery_date, {$p}sale_date)";
+    }
+}
+if (!function_exists('renderDateModeSelect')) {
+    function renderDateModeSelect($mode, $extra_class = '') {
+        $d = $mode === 'delivery' ? ' selected' : '';
+        $b = $mode === 'booking' ? ' selected' : '';
+        return '<select name="date_mode" class="form-control ' . htmlspecialchars($extra_class) . '" style="height: 38px;" onchange="this.form.submit()" title="Which sale date to filter by">'
+             . '<option value="delivery"' . $d . '>Delivery Date</option>'
+             . '<option value="booking"' . $b . '>Booking Date</option>'
+             . '</select>';
+    }
+}
+
 $is_admin = isAdmin();
 $current_uid = (int)($_SESSION['user_id'] ?? 0);
 
@@ -31,7 +55,7 @@ foreach ($bookers as $b) {
         "c.id IN (SELECT customer_id FROM sales WHERE created_by = $bid AND status <> 'cancelled')"
     ];
     if ($b_areas) {
-        $ph = implode(',', array_map(fn($a) => $pdo->quote(strtolower($a)), $b_areas));
+        $ph = implode(',', array_map(function($a) use ($pdo) { return $pdo->quote(strtolower($a)); }, $b_areas));
         $conds[] = "LOWER(c.area) IN ($ph)";
     }
     $c_sql = "SELECT COUNT(DISTINCT c.id) AS cnt, COALESCE(SUM(c.current_balance), 0) AS bal
@@ -70,6 +94,7 @@ if ($selected_ob && !empty($selected_ob['area'])) {
 $area = trim($_GET['area'] ?? '');
 $from = trim($_GET['from'] ?? '');
 $to = trim($_GET['to'] ?? '');
+$q_search = trim($_GET['q'] ?? '');
 $date_mode = saleDateMode();
 $sale_date_sql = saleDateExpr($date_mode, 's');
 if ($area !== '' && !in_array($area, $available_areas, true)) {
@@ -118,10 +143,24 @@ if ($from !== '' || $to !== '') {
     if ($from !== '') { $sale_date_conditions[] = saleDateExpr($date_mode, 'sd') . ' >= ?'; $sale_date_params[] = $from; }
     if ($to !== '') { $sale_date_conditions[] = saleDateExpr($date_mode, 'sd') . ' <= ?'; $sale_date_params[] = $to; }
     $where[] = "EXISTS (SELECT 1 FROM sales sd WHERE sd.customer_id = c.id AND sd.status <> 'cancelled' AND " . implode(' AND ', $sale_date_conditions) . ')';
-    array_push($params, ...$sale_date_params);
+    foreach ($sale_date_params as $sp) {
+        $params[] = $sp;
+    }
 }
 
 $where_clause = implode(" AND ", $where);
+
+$join_conds = ["s.customer_id = c.id", "s.status <> 'cancelled'"];
+$join_params = [];
+if ($from !== '') {
+    $join_conds[] = "{$sale_date_sql} >= ?";
+    $join_params[] = $from;
+}
+if ($to !== '') {
+    $join_conds[] = "{$sale_date_sql} <= ?";
+    $join_params[] = $to;
+}
+$join_clause = implode(" AND ", $join_conds);
 
 $sql = "SELECT c.id, c.customer_no, c.full_name, c.phone, c.area, c.current_balance, c.created_by,
                COUNT(DISTINCT CASE WHEN s.due_amount > 0 THEN s.id END) AS due_invoices_cnt,
@@ -135,14 +174,13 @@ $sql = "SELECT c.id, c.customer_no, c.full_name, c.phone, c.area, c.current_bala
                    LIMIT 1
                ) AS last_booker_name
         FROM customers c
-        LEFT JOIN sales s ON s.customer_id = c.id AND s.status <> 'cancelled'
-            AND (? = '' OR {$sale_date_sql} >= ?) AND (? = '' OR {$sale_date_sql} <= ?)
+        LEFT JOIN sales s ON {$join_clause}
         WHERE $where_clause
-        GROUP BY c.id
+        GROUP BY c.id, c.customer_no, c.full_name, c.phone, c.area, c.current_balance, c.created_by
         ORDER BY c.current_balance DESC, c.full_name ASC";
 
 $stmt = $pdo->prepare($sql);
-$stmt->execute(array_merge([$from, $from, $to, $to], $params));
+$stmt->execute(array_merge($join_params, $params));
 $customers = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
 // Totals
@@ -158,6 +196,16 @@ $avg_balance = $total_credit_customers > 0 ? ($total_credit_amount / $total_cred
 // Filter labels for header / print
 $ob_label = $selected_ob ? $selected_ob['full_name'] : 'All Order Bookers';
 $area_label = $area !== '' ? $area : 'All Areas';
+$date_mode_label = $date_mode === 'booking' ? 'Booking Date' : 'Delivery Date';
+if ($from !== '' && $to !== '') {
+    $period_label = ($from === $to) ? date('d-m-Y', strtotime($from)) : (date('d-m-Y', strtotime($from)) . ' to ' . date('d-m-Y', strtotime($to)));
+} elseif ($from !== '') {
+    $period_label = 'From ' . date('d-m-Y', strtotime($from));
+} elseif ($to !== '') {
+    $period_label = 'Until ' . date('d-m-Y', strtotime($to));
+} else {
+    $period_label = 'All Dates';
+}
 $voucher_no = 'REC/' . date('ymd') . ($ob_id > 0 ? '-' . $ob_id : '');
 
 $printed_by = '';
@@ -452,10 +500,10 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
   <div class="card-header d-flex flex-wrap justify-content-between align-items-center d-print-none">
     <h6 class="mb-0 font-weight-bold text-primary">
       <i class="fas fa-file-invoice-dollar mr-1"></i> Customer Credits (Order Booker Wise)
-      <span class="badge badge-danger ml-1"><?=number_format($total_credit_customers)?> Customers with Credit</span>
+      <span class="badge badge-danger ml-1" id="headerCustBadge"><?=number_format($total_credit_customers)?> Customers with Credit</span>
     </h6>
     <div class="d-flex flex-wrap align-items-center mt-2 mt-sm-0">
-      <?php if ($ob_id > 0 || $area !== ''): ?>
+      <?php if ($ob_id > 0 || $area !== '' || $from !== '' || $to !== '' || $q_search !== '' || $date_mode !== 'delivery'): ?>
       <a href="customer_credits.php" class="btn btn-sm btn-outline-danger mr-2"><i class="fas fa-undo mr-1"></i> Reset Filters</a>
       <?php endif; ?>
       <a href="../transactions/receive_customer.php" class="btn btn-sm btn-outline-success mr-2"><i class="fas fa-hand-holding-usd mr-1"></i> Receive Payment</a>
@@ -489,7 +537,11 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
           </div>
           <div class="dsr-meta-row">
             <span class="meta-lbl">Credit Accounts:</span>
-            <span class="meta-val"><?=number_format($total_credit_customers)?> Customers</span>
+            <span class="meta-val" id="printTotalCustomers"><?=number_format($total_credit_customers)?> Customers</span>
+          </div>
+          <div class="dsr-meta-row" id="printSearchRow" style="display:none;">
+            <span class="meta-lbl">Search Filter:</span>
+            <span class="meta-val" id="printSearchVal"></span>
           </div>
         </div>
 
@@ -497,23 +549,23 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
         <div class="dsr-meta-col dsr-meta-mid text-center">
           <div class="dsr-booking-box">
             <span class="dsr-booking-lbl">Total Outstanding:</span>
-            <span class="dsr-booking-val text-danger">PKR <?=formatCurrency($total_credit_amount)?></span>
+            <span class="dsr-booking-val text-danger" id="printTotalCredit">PKR <?=formatCurrency($total_credit_amount)?></span>
           </div>
           <div class="dsr-meta-row mt-1">
             <span class="meta-lbl">Due Invoices:</span>
-            <span class="meta-val font-weight-bold"><?=number_format($total_due_invoices)?> Invoices</span>
+            <span class="meta-val font-weight-bold" id="printTotalDueInvoices"><?=number_format($total_due_invoices)?> Invoices</span>
           </div>
           <div class="dsr-meta-row">
             <span class="meta-lbl">Avg Outstanding:</span>
-            <span class="meta-val">PKR <?=formatCurrency($avg_balance)?></span>
+            <span class="meta-val" id="printAvgBalance">PKR <?=formatCurrency($avg_balance)?></span>
           </div>
         </div>
 
         <!-- Right Column -->
         <div class="dsr-meta-col dsr-meta-right text-right">
           <div class="dsr-meta-row">
-            <span class="meta-lbl">Dated:</span>
-            <span class="meta-val"><?=date('d-m-Y')?></span>
+            <span class="meta-lbl">Period (<?=htmlspecialchars($date_mode_label)?>):</span>
+            <span class="meta-val"><?=htmlspecialchars($period_label)?></span>
           </div>
           <div class="dsr-meta-row">
             <span class="meta-lbl">Sheet Ref:</span>
@@ -533,7 +585,7 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
       <div class="card-body py-3 px-3">
         <form method="get" id="creditFilterForm" class="row g-2 align-items-end">
           <?php if ($is_admin): ?>
-          <div class="col-lg-4 col-md-5 col-12 mb-2">
+          <div class="col-lg-3 col-md-6 col-12 mb-2">
             <label class="small font-weight-bold text-muted mb-1 d-block">
               <i class="fas fa-user-tie text-primary mr-1"></i> Select Order Booker
             </label>
@@ -552,14 +604,14 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
             </select>
           </div>
           <?php else: ?>
-          <div class="col-lg-4 col-md-5 col-12 mb-2">
+          <div class="col-lg-3 col-md-6 col-12 mb-2">
             <label class="small font-weight-bold text-muted mb-1 d-block"><i class="fas fa-user-tie text-primary mr-1"></i> Order Booker</label>
             <input type="text" class="form-control" style="height: 38px;" readonly value="<?=htmlspecialchars($selected_ob['full_name'] ?? 'Order Booker')?>">
             <input type="hidden" name="order_booker_id" value="<?=$ob_id?>">
           </div>
           <?php endif; ?>
 
-          <div class="col-lg-3 col-md-3 col-6 mb-2">
+          <div class="col-lg-3 col-md-6 col-12 mb-2">
             <label class="small font-weight-bold text-muted mb-1 d-block">
               <i class="fas fa-map-marker-alt text-danger mr-1"></i> Area
             </label>
@@ -571,25 +623,29 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
             </select>
           </div>
 
-          <div class="col-lg-2 col-md-3 col-6 mb-2">
+          <div class="col-lg-2 col-md-4 col-6 mb-2">
             <label class="small font-weight-bold text-muted mb-1 d-block"><i class="far fa-calendar-alt mr-1"></i> From Date</label>
             <input type="date" name="from" class="form-control" style="height: 38px;" value="<?=htmlspecialchars($from)?>">
           </div>
-          <div class="col-lg-2 col-md-3 col-6 mb-2">
+          <div class="col-lg-2 col-md-4 col-6 mb-2">
             <label class="small font-weight-bold text-muted mb-1 d-block"><i class="far fa-calendar-alt mr-1"></i> To Date</label>
             <input type="date" name="to" class="form-control" style="height: 38px;" value="<?=htmlspecialchars($to)?>">
           </div>
-          <div class="col-lg-2 col-md-3 col-6 mb-2">
+          <div class="col-lg-2 col-md-4 col-12 mb-2">
             <label class="small font-weight-bold text-muted mb-1 d-block"><i class="fas fa-truck text-primary mr-1"></i> Sale Date By</label>
             <?=renderDateModeSelect($date_mode)?>
           </div>
-          <div class="col-lg-3 col-md-4 col-12 mb-2">
+          <div class="col-lg-4 col-md-8 col-12 mb-2">
             <label class="small font-weight-bold text-muted mb-1 d-block">
               <i class="fas fa-search text-info mr-1"></i> Search Customer
             </label>
-            <input type="text" id="creditSearch" class="form-control" style="height: 38px;" placeholder="Search shop name, customer no, phone, area..." autocomplete="off" onkeydown="if(event.key==='Enter'){event.preventDefault();}">
+            <input type="text" name="q" id="creditSearch" class="form-control" style="height: 38px;" value="<?=htmlspecialchars($q_search)?>" placeholder="Search shop name, customer no, phone, area..." autocomplete="off" onkeydown="if(event.key==='Enter'){event.preventDefault();}">
           </div>
-          <div class="col-lg-1 col-md-2 col-12 mb-2"><button type="submit" class="btn btn-primary btn-block" style="height: 38px;"><i class="fas fa-filter mr-1"></i> Filter</button></div>
+          <div class="col-lg-auto col-md-4 col-12 mb-2">
+            <button type="submit" class="btn btn-primary px-4 text-nowrap d-inline-flex align-items-center justify-content-center" style="height: 38px; min-width: 110px;">
+              <i class="fas fa-filter mr-2"></i> Filter
+            </button>
+          </div>
         </form>
       </div>
     </div>
@@ -600,7 +656,7 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
         <div class="card border-left-danger shadow-sm h-100 kpi-stat-card" style="background:#fffafa;">
           <div class="card-body py-2 px-3">
             <div class="text-xs font-weight-bold text-danger text-uppercase mb-1">Total Outstanding Credit</div>
-            <div class="h5 mb-0 font-weight-bold text-danger">PKR <?=formatCurrency($total_credit_amount)?></div>
+            <div class="h5 mb-0 font-weight-bold text-danger" id="kpiTotalCredit">PKR <?=formatCurrency($total_credit_amount)?></div>
             <small class="text-muted font-weight-bold">Amount to receive</small>
           </div>
         </div>
@@ -609,7 +665,7 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
         <div class="card border-left-primary shadow-sm h-100 kpi-stat-card">
           <div class="card-body py-2 px-3">
             <div class="text-xs font-weight-bold text-primary text-uppercase mb-1">Credit Customers</div>
-            <div class="h5 mb-0 font-weight-bold text-gray-800"><?=number_format($total_credit_customers)?></div>
+            <div class="h5 mb-0 font-weight-bold text-gray-800" id="kpiTotalCustomers"><?=number_format($total_credit_customers)?></div>
             <small class="text-muted"><?=htmlspecialchars($ob_label)?></small>
           </div>
         </div>
@@ -618,7 +674,7 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
         <div class="card border-left-warning shadow-sm h-100 kpi-stat-card">
           <div class="card-body py-2 px-3">
             <div class="text-xs font-weight-bold text-warning text-uppercase mb-1">Unpaid Invoices</div>
-            <div class="h5 mb-0 font-weight-bold text-dark"><?=number_format($total_due_invoices)?></div>
+            <div class="h5 mb-0 font-weight-bold text-dark" id="kpiTotalDueInvoices"><?=number_format($total_due_invoices)?></div>
             <small class="text-muted">Invoices with due balance</small>
           </div>
         </div>
@@ -627,7 +683,7 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
         <div class="card border-left-secondary shadow-sm h-100 kpi-stat-card">
           <div class="card-body py-2 px-3">
             <div class="text-xs font-weight-bold text-secondary text-uppercase mb-1">Average Balance</div>
-            <div class="h5 mb-0 font-weight-bold text-gray-800">PKR <?=formatCurrency($avg_balance)?></div>
+            <div class="h5 mb-0 font-weight-bold text-gray-800" id="kpiAvgBalance">PKR <?=formatCurrency($avg_balance)?></div>
             <small class="text-muted">Per credit customer</small>
           </div>
         </div>
@@ -659,8 +715,10 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
         <tbody id="creditCustomerTableBody">
           <?php foreach ($customers as $idx => $c): ?>
           <tr class="credit-row dsr-item-row"
+              data-balance="<?=(float)$c['current_balance']?>"
+              data-due="<?=(int)$c['due_invoices_cnt']?>"
               data-search="<?=htmlspecialchars(strtolower($c['customer_no'] . ' ' . $c['full_name'] . ' ' . $c['phone'] . ' ' . $c['area'] . ' ' . $c['last_booker_name']))?>">
-            <td class="text-center text-muted small"><?=$idx + 1?></td>
+            <td class="text-center text-muted small row-idx"><?=$idx + 1?></td>
             <td class="text-center font-weight-bold">
               <span class="code-badge"><?=htmlspecialchars($c['customer_no'])?></span>
             </td>
@@ -712,12 +770,12 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
         <tfoot>
           <tr class="dsr-total-row">
             <th class="text-center"></th>
-            <th class="text-center font-weight-bold"><?=number_format($total_credit_customers)?> Cust</th>
+            <th class="text-center font-weight-bold" id="tfootCustCount"><?=number_format($total_credit_customers)?> Cust</th>
             <th class="text-left font-weight-bold">TOTAL OUTSTANDING</th>
             <th class="text-left"><?=htmlspecialchars($area_label)?></th>
             <th class="text-center"></th>
-            <th class="text-center font-weight-bold text-dark"><?=number_format($total_due_invoices)?></th>
-            <th class="text-right font-weight-bold text-danger" style="font-size: 1.05rem;">PKR <?=formatCurrency($total_credit_amount)?></th>
+            <th class="text-center font-weight-bold text-dark" id="tfootDueCount"><?=number_format($total_due_invoices)?></th>
+            <th class="text-right font-weight-bold text-danger" id="tfootTotalCredit" style="font-size: 1.05rem;">PKR <?=formatCurrency($total_credit_amount)?></th>
             <th class="d-print-none"></th>
           </tr>
         </tfoot>
@@ -752,24 +810,59 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
 
 <script>
 $(document).ready(function(){
-  // Live Customer Search
-  $('#creditSearch').on('input keyup paste', function(){
-    var terms = $.trim($(this).val()).toLowerCase().split(/\s+/).filter(Boolean);
+  function fmtPkr(n) {
+    return 'PKR ' + Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  }
+
+  function applyLiveSearch() {
+    var raw = $.trim($('#creditSearch').val() || '');
+    var terms = raw.toLowerCase().split(/\s+/).filter(Boolean);
     var visibleCount = 0;
     var visibleTotal = 0;
+    var visibleDue = 0;
 
     $('#creditCustomerTableBody tr.credit-row').each(function(){
-      var haystack = ($(this).data('search') || $(this).text()).toString().toLowerCase();
+      var $row = $(this);
+      var haystack = ($row.data('search') || $row.text()).toString().toLowerCase();
       var match = true;
       for (var i = 0; i < terms.length; i++) {
         if (haystack.indexOf(terms[i]) === -1) { match = false; break; }
       }
-      $(this).toggle(match);
+      $row.toggle(match);
       if (match) {
         visibleCount++;
+        $row.find('.row-idx').text(visibleCount);
+        visibleTotal += parseFloat($row.data('balance')) || 0;
+        visibleDue += parseInt($row.data('due'), 10) || 0;
       }
     });
-  });
+
+    var avg = visibleCount > 0 ? (visibleTotal / visibleCount) : 0;
+    var custFmt = visibleCount.toLocaleString('en-US');
+    var dueFmt = visibleDue.toLocaleString('en-US');
+
+    $('#headerCustBadge').text(custFmt + ' Customers with Credit');
+    $('#kpiTotalCredit, #printTotalCredit, #tfootTotalCredit').text(fmtPkr(visibleTotal));
+    $('#kpiTotalCustomers').text(custFmt);
+    $('#printTotalCustomers').text(custFmt + ' Customers');
+    $('#tfootCustCount').text(custFmt + ' Cust');
+    $('#kpiTotalDueInvoices, #tfootDueCount').text(dueFmt);
+    $('#printTotalDueInvoices').text(dueFmt + ' Invoices');
+    $('#kpiAvgBalance, #printAvgBalance').text(fmtPkr(avg));
+
+    if (raw !== '') {
+      $('#printSearchVal').text(raw);
+      $('#printSearchRow').show();
+    } else {
+      $('#printSearchRow').hide();
+    }
+  }
+
+  // Live Customer Search (updates KPI cards, print header, and totals for accurate printing)
+  $('#creditSearch').on('input keyup paste', applyLiveSearch);
+  if ($.trim($('#creditSearch').val() || '') !== '') {
+    applyLiveSearch();
+  }
 });
 </script>
 

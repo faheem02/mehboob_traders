@@ -4,6 +4,36 @@ $page_title = 'Profit Report';
 require_once dirname(__DIR__, 2) . '/includes/auth.php';
 requireRole(['admin']);
 
+// Backwards-compatible fallbacks in case profit_report.php is deployed before includes/functions.php
+if (!function_exists('saleDateMode')) {
+    function saleDateMode($default = 'delivery') {
+        $m = trim($_GET['date_mode'] ?? $default);
+        return in_array($m, ['booking', 'delivery'], true) ? $m : $default;
+    }
+}
+if (!function_exists('saleDateExpr')) {
+    function saleDateExpr($mode, $alias = 's') {
+        $p = $alias !== '' ? $alias . '.' : '';
+        return $mode === 'booking' ? "{$p}sale_date" : "COALESCE({$p}delivery_date, {$p}sale_date)";
+    }
+}
+if (!function_exists('saleRowDate')) {
+    function saleRowDate($row, $mode = 'delivery') {
+        if ($mode === 'booking') return $row['sale_date'] ?? null;
+        return !empty($row['delivery_date']) ? $row['delivery_date'] : ($row['sale_date'] ?? null);
+    }
+}
+if (!function_exists('renderDateModeSelect')) {
+    function renderDateModeSelect($mode, $extra_class = '') {
+        $d = $mode === 'delivery' ? ' selected' : '';
+        $b = $mode === 'booking' ? ' selected' : '';
+        return '<select name="date_mode" class="form-control ' . htmlspecialchars($extra_class) . '" onchange="this.form.submit()" title="Which sale date to filter by">'
+             . '<option value="delivery"' . $d . '>Delivery Date</option>'
+             . '<option value="booking"' . $b . '>Booking Date</option>'
+             . '</select>';
+    }
+}
+
 // Date Filters (calendar range)
 $from = trim($_GET['from'] ?? '');
 $to   = trim($_GET['to'] ?? '');
