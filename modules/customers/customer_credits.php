@@ -138,11 +138,14 @@ if ($area !== '') {
 }
 
 if ($from !== '' || $to !== '') {
+$has_date_filter = ($from !== '' || $to !== '');
+if ($has_date_filter) {
     $sale_date_conditions = [];
     $sale_date_params = [];
     if ($from !== '') { $sale_date_conditions[] = saleDateExpr($date_mode, 'sd') . ' >= ?'; $sale_date_params[] = $from; }
     if ($to !== '') { $sale_date_conditions[] = saleDateExpr($date_mode, 'sd') . ' <= ?'; $sale_date_params[] = $to; }
     $where[] = "EXISTS (SELECT 1 FROM sales sd WHERE sd.customer_id = c.id AND sd.status <> 'cancelled' AND " . implode(' AND ', $sale_date_conditions) . ')';
+    $where[] = "EXISTS (SELECT 1 FROM sales sd WHERE sd.customer_id = c.id AND sd.status <> 'cancelled' AND sd.due_amount > 0 AND " . implode(' AND ', $sale_date_conditions) . ')';
     foreach ($sale_date_params as $sp) {
         $params[] = $sp;
     }
@@ -164,6 +167,7 @@ $join_clause = implode(" AND ", $join_conds);
 
 $sql = "SELECT c.id, c.customer_no, c.full_name, c.phone, c.area, c.current_balance, c.created_by,
                COUNT(DISTINCT CASE WHEN s.due_amount > 0 THEN s.id END) AS due_invoices_cnt,
+               COALESCE(SUM(CASE WHEN s.due_amount > 0 THEN s.due_amount ELSE 0 END), 0) AS period_due_amount,
                MAX({$sale_date_sql}) AS last_sale_date,
                (
                    SELECT u.full_name
@@ -182,15 +186,38 @@ $sql = "SELECT c.id, c.customer_no, c.full_name, c.phone, c.area, c.current_bala
 $stmt = $pdo->prepare($sql);
 $stmt->execute(array_merge($join_params, $params));
 $customers = $stmt->fetchAll(PDO::FETCH_ASSOC);
+$raw_customers = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
 // Totals
 $total_credit_customers = count($customers);
+// When date filter is active, credit balance & KPI total reflect unpaid invoices from the selected period
+// (capped at customer's current balance if advance/credit reduced overall balance).
+$customers = [];
 $total_credit_amount = 0.0;
 $total_due_invoices = 0;
 foreach ($customers as $c) {
     $total_credit_amount += (float)$c['current_balance'];
+foreach ($raw_customers as $c) {
+    $curr_bal = (float)$c['current_balance'];
+    $period_due = (float)($c['period_due_amount'] ?? 0);
+    $display_bal = $has_date_filter ? min($curr_bal, $period_due) : $curr_bal;
+    if ($display_bal <= 0) {
+        continue;
+    }
+    $c['display_balance'] = $display_bal;
+    $customers[] = $c;
+    $total_credit_amount += $display_bal;
     $total_due_invoices += (int)$c['due_invoices_cnt'];
 }
+if ($has_date_filter) {
+    usort($customers, function($a, $b) {
+        if ($b['display_balance'] != $a['display_balance']) {
+            return $b['display_balance'] <=> $a['display_balance'];
+        }
+        return strcasecmp((string)$a['full_name'], (string)$b['full_name']);
+    });
+}
+$total_credit_customers = count($customers);
 $avg_balance = $total_credit_customers > 0 ? ($total_credit_amount / $total_credit_customers) : 0.0;
 
 // Filter labels for header / print
@@ -658,6 +685,7 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
             <div class="text-xs font-weight-bold text-danger text-uppercase mb-1">Total Outstanding Credit</div>
             <div class="h5 mb-0 font-weight-bold text-danger" id="kpiTotalCredit">PKR <?=formatCurrency($total_credit_amount)?></div>
             <small class="text-muted font-weight-bold">Amount to receive</small>
+            <small class="text-muted font-weight-bold"><?= $has_date_filter ? ('Period due (' . htmlspecialchars($period_label) . ')') : 'Amount to receive' ?></small>
           </div>
         </div>
       </div>
@@ -716,6 +744,7 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
           <?php foreach ($customers as $idx => $c): ?>
           <tr class="credit-row dsr-item-row"
               data-balance="<?=(float)$c['current_balance']?>"
+              data-balance="<?=(float)$c['display_balance']?>"
               data-due="<?=(int)$c['due_invoices_cnt']?>"
               data-search="<?=htmlspecialchars(strtolower($c['customer_no'] . ' ' . $c['full_name'] . ' ' . $c['phone'] . ' ' . $c['area'] . ' ' . $c['last_booker_name']))?>">
             <td class="text-center text-muted small row-idx"><?=$idx + 1?></td>
@@ -755,6 +784,10 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
             </td>
             <td class="text-right font-weight-bold">
               <span class="balance-val">PKR <?=formatCurrency($c['current_balance'])?></span>
+              <span class="balance-val">PKR <?=formatCurrency($c['display_balance'])?></span>
+              <?php if ($has_date_filter && abs((float)$c['current_balance'] - (float)$c['display_balance']) >= 0.01): ?>
+                <small class="text-muted d-block font-weight-normal d-print-none">All-time Bal: PKR <?=formatCurrency($c['current_balance'])?></small>
+              <?php endif; ?>
             </td>
             <td class="text-center d-print-none text-nowrap">
               <a href="../transactions/receive_customer.php?customer_id=<?=$c['id']?>" class="btn btn-xs btn-outline-success mr-1" title="Receive payment from this customer">

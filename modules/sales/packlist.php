@@ -292,19 +292,22 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
         <small class="text-muted">Consolidated loading list for delivery van, driver & warehouse loaders</small>
       </div>
     </div>
-    <div class="d-flex flex-wrap mt-2 mt-md-0">
+    <div class="packlist-header-actions d-flex flex-wrap mt-3 mt-lg-0">
       <?php if ($total_products_count > 0): ?>
-      <button type="button" class="btn btn-sm btn-primary shadow-sm mr-2" onclick="window.print()">
+      <button type="button" class="btn btn-sm btn-danger shadow-sm text-nowrap" id="downloadPdfBtn">
+        <i class="fas fa-file-pdf mr-1"></i> Download PDF
+      </button>
+      <button type="button" class="btn btn-sm btn-primary shadow-sm text-nowrap" onclick="window.print()">
         <i class="fas fa-print mr-1"></i> Print
       </button>
       <?php endif; ?>
-      <a href="total_sale_invoices.php" class="btn btn-sm btn-outline-info mr-2">
+      <a href="total_sale_invoices.php" class="btn btn-sm btn-outline-info text-nowrap">
         <i class="fas fa-file-invoice-dollar mr-1"></i> Total Sale Invoices
       </a>
-      <a href="invoices.php" class="btn btn-sm btn-outline-secondary mr-2">
+      <a href="invoices.php" class="btn btn-sm btn-outline-secondary text-nowrap">
         <i class="fas fa-file-invoice mr-1"></i> Invoices
       </a>
-      <a href="index.php" class="btn btn-sm btn-success">
+      <a href="index.php" class="btn btn-sm btn-success text-nowrap">
         <i class="fas fa-plus mr-1"></i> Take Order
       </a>
     </div>
@@ -377,11 +380,11 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
           </select>
         </div>
       </div>
-      <div class="d-flex justify-content-between align-items-center pt-2 border-top mt-2">
-        <small class="text-muted"><i class="fas fa-info-circle mr-1"></i> Showing consolidated stock quantities across active orders.</small>
-        <div>
-          <a href="packlist.php" class="btn btn-sm btn-outline-secondary mr-2"><i class="fas fa-undo mr-1"></i> Reset</a>
-          <button type="submit" class="btn btn-sm btn-primary px-3 shadow-sm"><i class="fas fa-filter mr-1"></i> Load Stock Sheet</button>
+      <div class="d-flex flex-column flex-md-row justify-content-between align-items-stretch align-items-md-center pt-2 border-top mt-2">
+        <small class="text-muted mb-2 mb-md-0"><i class="fas fa-info-circle mr-1"></i> Showing consolidated stock quantities across active orders.</small>
+        <div class="packlist-filter-actions d-flex align-items-center">
+          <a href="packlist.php" class="btn btn-sm btn-outline-secondary text-nowrap mr-2"><i class="fas fa-undo mr-1"></i> Reset</a>
+          <button type="submit" class="btn btn-sm btn-primary px-3 shadow-sm text-nowrap flex-grow-1 flex-md-grow-0"><i class="fas fa-filter mr-1"></i> Load Stock Sheet</button>
         </div>
       </div>
     </form>
@@ -396,8 +399,8 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
 
       <!-- Order / delivery dates for this sheet (Screen Only).
            The chosen day is already visible in the Report Date filter above, so it is not repeated here. -->
-      <div class="d-print-none mb-3 px-3 py-2 rounded border bg-white shadow-sm d-flex flex-wrap align-items-center">
-        <span class="small mr-4">
+      <div class="d-print-none mb-3 px-3 py-2 rounded border bg-white shadow-sm d-flex flex-wrap justify-content-between justify-content-sm-start align-items-center" style="gap: 6px 24px;">
+        <span class="small">
           <span class="text-muted font-weight-bold">Order Date:</span>
           <span class="font-weight-bold text-dark"><?=$order_date_str !== '' ? htmlspecialchars($order_date_str) : '—'?></span>
         </span>
@@ -478,8 +481,8 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
             <input type="text" id="loaderItemSearch" class="form-control border-left-0" placeholder="Search product name, code, brand, rate...">
           </div>
         </div>
-        <div>
-          <span class="badge badge-light border px-3 py-2 text-dark" style="font-size: 12.5px;">
+        <div class="w-100 w-md-auto text-center text-md-right">
+          <span class="badge badge-light border px-3 py-2 text-dark text-wrap d-inline-block" style="font-size: 12.5px; line-height: 1.4;">
             Showing <strong><?=$total_products_count?></strong> items &middot; <strong><?=$grand_total_boxes?></strong> Boxes (<?=$grand_total_cartons?> Cartons + <?=$grand_total_loose?> Loose)
           </span>
         </div>
@@ -546,8 +549,8 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
       </div>
       <!-- /Print-Only Header -->
 
-      <!-- FULL WIDTH DATA TABLE (Expands 100% on Screen, Ultra-Compact 1:1 in Print) -->
-      <div class="table-responsive w-100" style="overflow: visible;">
+      <!-- FULL WIDTH DATA TABLE (Scrollable on Mobile, Ultra-Compact 1:1 in Print) -->
+      <div class="table-responsive w-100 packlist-table-wrap">
         <table class="table table-bordered table-hover dsr-load-table w-100 mb-0" id="dsrTable">
           <thead>
             <tr>
@@ -625,6 +628,45 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
 /* ============================================================
    SCREEN STYLES (Full Width, Modern ERP Experience)
    ============================================================ */
+.packlist-header-actions {
+  gap: 8px;
+}
+.packlist-filter-actions {
+  gap: 8px;
+}
+.packlist-filter-actions .mr-2 {
+  margin-right: 0 !important;
+}
+@media (max-width: 575.98px) {
+  .packlist-header-actions {
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+    gap: 8px;
+  }
+  .packlist-header-actions > .btn {
+    width: 100%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0.42rem 0.5rem;
+    font-size: 0.8rem;
+  }
+  .packlist-header-actions > .btn:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
+  .packlist-filter-actions {
+    width: 100%;
+  }
+  .packlist-filter-actions > a.btn {
+    flex: 0 0 auto;
+    padding-left: 0.9rem;
+    padding-right: 0.9rem;
+  }
+  .packlist-filter-actions > button.btn {
+    flex: 1 1 auto;
+  }
+}
 .dsr-load-table {
   width: 100% !important;
   border-collapse: collapse !important;
@@ -753,6 +795,9 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
   }
   .card-body {
     padding: 0 !important;
+  }
+  .packlist-table-wrap {
+    overflow: visible !important;
   }
 
   /* Header Box */
@@ -1024,6 +1069,56 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
 }
 </style>
 
+<?php
+$pdf_items = [];
+foreach ($items_list as $it) {
+    $label = (!empty($it['product_code']) ? ($it['product_code'] . ': ') : '') . $it['product_name'];
+    $pdf_items[] = [
+        'name'    => (string)$label,
+        'info'    => (string)$it['info_text'],
+        'issued'  => (int)$it['total_quantity'],
+        'cartons' => (int)$it['cartons'],
+        'loose'   => (int)$it['loose'],
+        'rate'    => formatCurrency($it['sale_rate']),
+        'amount'  => formatCurrency($it['subtotal']),
+        'rawAmt'  => (float)$it['subtotal'],
+    ];
+}
+$pdf_file_parts = ['Delivery_List', $date];
+if ($salesman_id > 0 && $salesman_label !== 'All Salesmen') {
+    $pdf_file_parts[] = preg_replace('/[^A-Za-z0-9_-]+/', '_', $salesman_label);
+} elseif ($area !== '') {
+    $pdf_file_parts[] = preg_replace('/[^A-Za-z0-9_-]+/', '_', $area);
+} elseif (!empty($ob_name)) {
+    $pdf_file_parts[] = preg_replace('/[^A-Za-z0-9_-]+/', '_', $ob_name);
+}
+$pdf_filename = implode('_', array_filter($pdf_file_parts)) . '.pdf';
+
+$pdf_payload = [
+    'filename'     => $pdf_filename,
+    'brand'        => 'MEHBOOB TRADERS',
+    'subtitle'     => 'DSR LOAD FORM',
+    'salesman'     => $salesman_label,
+    'salesOfficer' => $ob_label,
+    'saleArea'     => $area_label,
+    'bookingVal'   => formatCurrency($grand_total_amount),
+    'orderDate'    => $order_date_str !== '' ? $order_date_str : '-',
+    'deliveryDate' => $delivery_date_str !== '' ? $delivery_date_str : '-',
+    'dated'        => $dated_str,
+    'voucherNo'    => $voucher_no,
+    'saleType'     => 'Retail Sale',
+    'totalItems'   => (int)$total_products_count,
+    'totalCartons' => (int)$grand_total_cartons,
+    'totalLoose'   => (int)$grand_total_loose,
+    'totalBoxes'   => (int)$grand_total_boxes,
+    'totalAmount'  => formatCurrency($grand_total_amount),
+    'items'        => $pdf_items,
+];
+?>
+<?php if ($total_products_count > 0): ?>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js"></script>
+<?php endif; ?>
 <script>
 $(document).ready(function(){
   // ===== ORDER BOOKER MULTI-SELECT =====
@@ -1074,6 +1169,232 @@ $(document).ready(function(){
       $('#noItemSearchAlert').removeClass('d-none');
     } else {
       $('#noItemSearchAlert').addClass('d-none');
+    }
+  });
+
+  // ===== DOWNLOAD PDF (Mobile & Desktop A4 Vector PDF) =====
+  var packlistPdfData = <?= json_encode($pdf_payload, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
+
+  function formatMoneyPdf(val) {
+    return Number(val || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  }
+
+  $('#downloadPdfBtn').on('click', function(){
+    var $btn = $(this);
+    if (!window.jspdf || !window.jspdf.jsPDF) {
+      alert('PDF library is still loading or blocked. Please check your internet connection and try again.');
+      return;
+    }
+
+    var origHtml = $btn.html();
+    $btn.prop('disabled', true).html('<i class="fas fa-spinner fa-spin mr-1"></i> Generating...');
+
+    try {
+      var jsPDF = window.jspdf.jsPDF;
+      var doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+      var pageW = doc.internal.pageSize.getWidth();
+      var pageH = doc.internal.pageSize.getHeight();
+      var marginX = 8;
+      var contentW = pageW - marginX * 2;
+
+      // Respect live product search if user typed one
+      var searchQ = ($('#loaderItemSearch').val() || '').toLowerCase().trim();
+      var rowsData = packlistPdfData.items || [];
+      var totalItems = packlistPdfData.totalItems;
+      var totalCartons = packlistPdfData.totalCartons;
+      var totalLoose = packlistPdfData.totalLoose;
+      var totalBoxes = packlistPdfData.totalBoxes;
+      var totalAmountStr = packlistPdfData.totalAmount;
+      var bookingValStr = packlistPdfData.bookingVal;
+
+      if (searchQ !== '') {
+        var filtered = [];
+        var fCartons = 0, fLoose = 0, fBoxes = 0, fAmt = 0;
+        for (var i = 0; i < rowsData.length; i++) {
+          var rowText = (rowsData[i].name + ' ' + rowsData[i].info + ' ' + rowsData[i].rate).toLowerCase();
+          if (rowText.indexOf(searchQ) !== -1) {
+            filtered.push(rowsData[i]);
+            fCartons += rowsData[i].cartons;
+            fLoose += rowsData[i].loose;
+            fBoxes += rowsData[i].issued;
+            fAmt += rowsData[i].rawAmt;
+          }
+        }
+        rowsData = filtered;
+        totalItems = filtered.length;
+        totalCartons = fCartons;
+        totalLoose = fLoose;
+        totalBoxes = fBoxes;
+        totalAmountStr = formatMoneyPdf(fAmt);
+        bookingValStr = totalAmountStr;
+      }
+
+      // 1. Top Grey Header Box
+      var y = 8;
+      doc.setFillColor(241, 245, 249);
+      doc.setDrawColor(0, 0, 0);
+      doc.setLineWidth(0.45);
+      doc.rect(marginX, y, contentW, 13.5, 'FD');
+
+      doc.setFont('helvetica', 'bold');
+      doc.setTextColor(0, 0, 0);
+      doc.setFontSize(13.5);
+      doc.text(packlistPdfData.brand, pageW / 2, y + 5.6, { align: 'center' });
+      doc.setFontSize(10);
+      doc.text(packlistPdfData.subtitle, pageW / 2, y + 11, { align: 'center' });
+
+      // 2. 3-Column Metadata Strip
+      y += 16.5;
+      var col1X = marginX;
+      var col2X = pageW / 2;
+      var col3X = pageW - marginX;
+
+      // Left column
+      doc.setFontSize(8.5);
+      doc.setFont('helvetica', 'bold');
+      doc.text('Salesman:', col1X, y + 2);
+      doc.text(String(packlistPdfData.salesman || 'All Salesmen'), col1X + 21, y + 2, { maxWidth: 44 });
+      doc.text('Sales Officer:', col1X, y + 7);
+      doc.text(String(packlistPdfData.salesOfficer || 'All Bookers'), col1X + 21, y + 7, { maxWidth: 44 });
+      doc.text('Sale Area:', col1X, y + 12);
+      doc.text(String(packlistPdfData.saleArea || 'All Areas'), col1X + 21, y + 12, { maxWidth: 44 });
+
+      // Middle column (Booking box + Order/Delivery dates)
+      var boxText = 'BOOKING: ' + bookingValStr;
+      doc.setFontSize(9.5);
+      var boxW = Math.min(62, Math.max(42, doc.getTextWidth(boxText) + 8));
+      doc.setLineWidth(0.4);
+      doc.rect(col2X - boxW / 2, y - 2.2, boxW, 6.2, 'S');
+      doc.text(boxText, col2X, y + 2.1, { align: 'center' });
+
+      doc.setFontSize(8.5);
+      doc.text('Order Date: ' + packlistPdfData.orderDate, col2X, y + 7.5, { align: 'center' });
+      doc.text('Delivery Date: ' + packlistPdfData.deliveryDate, col2X, y + 12, { align: 'center' });
+
+      // Right column
+      doc.text('Dated: ' + packlistPdfData.dated, col3X, y + 2, { align: 'right' });
+      doc.text('Voucher No: ' + packlistPdfData.voucherNo, col3X, y + 7, { align: 'right' });
+      doc.text('Sale Type: ' + packlistPdfData.saleType, col3X, y + 12, { align: 'right' });
+
+      y += 14.5;
+      doc.setLineWidth(0.45);
+      doc.line(marginX, y, pageW - marginX, y);
+      y += 2.5;
+
+      // 3. Items Table via AutoTable
+      var bodyRows = [];
+      for (var r = 0; r < rowsData.length; r++) {
+        bodyRows.push([
+          rowsData[r].name,
+          rowsData[r].info,
+          String(rowsData[r].issued),
+          rowsData[r].rate,
+          rowsData[r].amount
+        ]);
+      }
+
+      doc.autoTable({
+        startY: y,
+        margin: { left: marginX, right: marginX, top: 10, bottom: 16 },
+        theme: 'grid',
+        showHead: 'everyPage',
+        showFoot: 'lastPage',
+        rowPageBreak: 'avoid',
+        head: [['ITEM / PRODUCT NAME', 'INFO', 'ISSUED', 'RATE', 'AMOUNT']],
+        body: bodyRows,
+        foot: [[
+          'TOTAL (' + totalItems + ' items)',
+          totalCartons + 'C + ' + totalLoose + 'B',
+          String(totalBoxes),
+          '',
+          totalAmountStr
+        ]],
+        styles: {
+          font: 'helvetica',
+          fontSize: 8.8,
+          textColor: [0, 0, 0],
+          lineColor: [0, 0, 0],
+          lineWidth: 0.25,
+          cellPadding: { top: 1.8, right: 2.2, bottom: 1.8, left: 2.2 },
+          valign: 'middle'
+        },
+        headStyles: {
+          fillColor: [241, 245, 249],
+          textColor: [0, 0, 0],
+          fontStyle: 'bold',
+          fontSize: 8.5,
+          lineWidth: 0.3
+        },
+        footStyles: {
+          fillColor: [226, 232, 240],
+          textColor: [0, 0, 0],
+          fontStyle: 'bold',
+          fontSize: 9.2,
+          lineWidth: 0.35
+        },
+        columnStyles: {
+          0: { halign: 'left', cellWidth: contentW * 0.40, fontStyle: 'bold' },
+          1: { halign: 'center', cellWidth: contentW * 0.19 },
+          2: { halign: 'center', cellWidth: contentW * 0.10, fontStyle: 'bold' },
+          3: { halign: 'right', cellWidth: contentW * 0.13 },
+          4: { halign: 'right', cellWidth: contentW * 0.18, fontStyle: 'bold' }
+        },
+        didParseCell: function(data) {
+          if (data.section === 'head' || data.section === 'foot') {
+            if (data.column.index === 1 || data.column.index === 2) {
+              data.cell.styles.halign = 'center';
+            } else if (data.column.index === 3 || data.column.index === 4) {
+              data.cell.styles.halign = 'right';
+            } else {
+              data.cell.styles.halign = 'left';
+            }
+          }
+        }
+      });
+
+      // 4. Signatures Strip on Last Page
+      var finalY = (doc.lastAutoTable && doc.lastAutoTable.finalY) ? doc.lastAutoTable.finalY : y + 20;
+      if (finalY + 22 > pageH - 14) {
+        doc.addPage();
+        finalY = 16;
+      }
+      var sigY = finalY + 14;
+      var sigCols = [
+        { x: marginX + contentW * 0.16, label: 'Salesman / Driver Signature' },
+        { x: marginX + contentW * 0.50, label: 'Warehouse Loader Signature' },
+        { x: marginX + contentW * 0.84, label: 'Verified / Office Signature' }
+      ];
+      doc.setDrawColor(0, 0, 0);
+      doc.setLineWidth(0.3);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8);
+      for (var s = 0; s < sigCols.length; s++) {
+        doc.line(sigCols[s].x - 24, sigY, sigCols[s].x + 24, sigY);
+        doc.text(sigCols[s].label, sigCols[s].x, sigY + 4, { align: 'center' });
+      }
+
+      // 5. Page Footer on Every Page
+      var pageCount = doc.internal.getNumberOfPages();
+      for (var p = 1; p <= pageCount; p++) {
+        doc.setPage(p);
+        doc.setDrawColor(180, 180, 180);
+        doc.setLineWidth(0.25);
+        doc.line(marginX, pageH - 11, pageW - marginX, pageH - 11);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7.8);
+        doc.setTextColor(100, 116, 139);
+        doc.text('Mehboob Traders  |  Delivery Loading Sheet', marginX, pageH - 7);
+        doc.setFont('helvetica', 'bold');
+        doc.setTextColor(15, 23, 42);
+        doc.text('Page ' + p + ' of ' + pageCount, pageW - marginX, pageH - 7, { align: 'right' });
+      }
+
+      doc.save(packlistPdfData.filename || 'Delivery_List.pdf');
+    } catch (err) {
+      console.error('PDF generation failed:', err);
+      alert('Failed to generate PDF: ' + (err && err.message ? err.message : 'Unknown error'));
+    } finally {
+      $btn.prop('disabled', false).html(origHtml);
     }
   });
 });

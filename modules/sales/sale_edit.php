@@ -174,6 +174,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $rc_stmt = $pdo->prepare("SELECT COALESCE(SUM(amount),0) FROM customer_receipts WHERE sale_id = ?");
     $rc_stmt->execute([$sale_id]);
     $linked_receipts = (float)$rc_stmt->fetchColumn();
+    $receipts_received_input = null;
+    if (array_key_exists('receipts_received', $_POST)) {
+        $receipts_received_value = trim((string)$_POST['receipts_received']);
+        if ($receipts_received_value === '' || !is_numeric($receipts_received_value) || (float)$receipts_received_value < 0) {
+            redirect($edit_self, 'Enter a valid Receipts Received amount', 'error');
+        }
+        $receipts_received_input = round((float)$receipts_received_value, 2);
+    }
 
     if ($linked_receipts > 0) {
         // Payments were recorded via customer receipts (and entered cash_book as customer_receipt).
@@ -218,6 +226,60 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         // 4. Update sale row (preserve invoice_no / created info)
         $pdo->prepare("UPDATE sales SET customer_id = ?, salesman_id = ?, sale_date = ?, delivery_date = ?, total_amount = ?, discount_amount = ?, initial_paid = ?, payment_method = ?, bank_account_id = ?, notes = ?, updated_at = ? WHERE id = ?")
             ->execute([$customer_id, $salesman_id ? (int)$salesman_id : null, $sale_date, $delivery_date, $net_total, $discount, $initial_paid, $payment_method, $bank_account_id, $notes, date('Y-m-d'), $sale_id]);
+
+        // Keep linked receipt records and their cash/bank ledger entries in sync with the edited amount.
+        if ($receipts_received_input !== null && $linked_receipts > 0) {
+            $receipts_stmt = $pdo->prepare("SELECT * FROM customer_receipts WHERE sale_id = ? ORDER BY receipt_date ASC, id ASC FOR UPDATE");
+            $receipts_stmt->execute([$sale_id]);
+            $receipt_rows = $receipts_stmt->fetchAll(PDO::FETCH_ASSOC);
+            $current_receipts_total = 0.0;
+            foreach ($receipt_rows as $receipt_row) {
+                $current_receipts_total += (float)$receipt_row['amount'];
+            }
+            $current_receipts_total = round($current_receipts_total, 2);
+            if (!count($receipt_rows) && $receipts_received_input > 0) {
+                throw new Exception('No linked receipts remain to adjust. Reload the invoice and try again.');
+            }
+
+            $replace_receipt_amount = function ($receipt, $new_amount) use ($pdo, $customer_id, $old_sale) {
+                removeCustomerReceiptLedger($pdo, $receipt);
+                $receipt_id = (int)$receipt['id'];
+                $old_amount = (float)$receipt['amount'];
+                if ($new_amount <= 0) {
+                    $pdo->prepare("DELETE FROM customer_receipts WHERE id = ?")->execute([$receipt_id]);
+                    logActivity($pdo, 'delete', 'customer_receipt', $receipt_id, 'Removed receipt while adjusting Invoice #' . $old_sale['invoice_no'] . ' from PKR ' . formatCurrency($old_amount));
+                    return;
+                }
+
+                $pdo->prepare("UPDATE customer_receipts SET customer_id = ?, amount = ? WHERE id = ?")
+                    ->execute([(int)$customer_id, $new_amount, $receipt_id]);
+                $description = $receipt['description'] ?: ('Customer payment (Invoice #' . $old_sale['invoice_no'] . ')');
+                if ($receipt['payment_method'] === 'bank') {
+                    recordBankInflow($pdo, $receipt['receipt_date'], $new_amount, $description, 'customer_receipt', $receipt_id, $_SESSION['user_id'], $receipt['bank_account_id']);
+                } else {
+                    recordCashInflow($pdo, $receipt['receipt_date'], $new_amount, $description, 'customer_receipt', $receipt_id, $_SESSION['user_id']);
+                }
+                logActivity($pdo, 'edit', 'customer_receipt', $receipt_id, 'Adjusted receipt for Invoice #' . $old_sale['invoice_no'] . ' from PKR ' . formatCurrency($old_amount) . ' to PKR ' . formatCurrency($new_amount));
+            };
+
+            if ($receipts_received_input < $current_receipts_total) {
+                $amount_to_reduce = round($current_receipts_total - $receipts_received_input, 2);
+                foreach (array_reverse($receipt_rows) as $receipt_row) {
+                    if ($amount_to_reduce <= 0) break;
+                    $reduction = min((float)$receipt_row['amount'], $amount_to_reduce);
+                    $new_amount = round((float)$receipt_row['amount'] - $reduction, 2);
+                    $replace_receipt_amount($receipt_row, $new_amount);
+                    $amount_to_reduce = round($amount_to_reduce - $reduction, 2);
+                }
+            } elseif ($receipts_received_input > $current_receipts_total && count($receipt_rows)) {
+                $latest_receipt = $receipt_rows[count($receipt_rows) - 1];
+                $new_amount = round((float)$latest_receipt['amount'] + $receipts_received_input - $current_receipts_total, 2);
+                $replace_receipt_amount($latest_receipt, $new_amount);
+            }
+
+            $pdo->prepare("UPDATE customer_receipts SET customer_id = ? WHERE sale_id = ?")
+                ->execute([(int)$customer_id, $sale_id]);
+        }
 
         // 5. Insert new items + deduct stock
         foreach ($items as $it) {
@@ -379,8 +441,8 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
         <?php if ($linked_receipts > 0): ?>
         <div class="col-md-3">
           <label class="form-label">Receipts Received</label>
-          <input type="text" class="form-control text-success font-weight-bold" value="PKR <?=formatCurrency($linked_receipts)?>" readonly>
-          <small class="text-muted">Recorded via Receive Payment</small>
+          <input type="number" name="receipts_received" id="receiptsReceived" class="form-control text-success font-weight-bold" min="0" step="0.01" value="<?=htmlspecialchars(number_format($linked_receipts, 2, '.', ''))?>" required>
+          <small class="text-muted">Adjusting this updates receipt and cash/bank records.</small>
           <input type="hidden" name="paid_amount" id="paidAmount" value="<?=htmlspecialchars($sale['initial_paid'])?>">
         </div>
         <?php else: ?>
@@ -427,12 +489,13 @@ $(document).ready(function(){
     var net = Math.max(total - disc, 0);
     var paid = parseFloat($('#paidAmount').val()) || 0;
     if (paid > net) $('#paidAmount').val(net);
-    var totalCredit = paid + linkedReceipts;
+    var receipts = $('#receiptsReceived').length ? (parseFloat($('#receiptsReceived').val()) || 0) : linkedReceipts;
+    var totalCredit = paid + receipts;
     $('#dueAmount').val(Math.max(net - totalCredit, 0).toFixed(2));
   }
 
   $('#productRows').on('input', '.qty, .rate', recalc);
-  $('#discountAmount, #paidAmount').on('input', recalc);
+  $('#discountAmount, #paidAmount, #receiptsReceived').on('input', recalc);
 
   $('#addRow').click(function(){
     var first = $('#productRows .product-row').first().clone();

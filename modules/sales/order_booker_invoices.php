@@ -30,16 +30,16 @@ $bookers_stmt = $pdo->query("
            (SELECT COALESCE(SUM(sri.quantity), 0) FROM sale_return_items sri
             JOIN sale_returns sr ON sr.id = sri.return_id
             JOIN sales s ON s.id = COALESCE(sr.invoice_id, sr.sale_id)
-            WHERE s.created_by = u.id AND sr.status = 'Completed') AS total_boxes,
-           (SELECT COALESCE(SUM(FLOOR(si.quantity / GREATEST(COALESCE(p.boxes_per_carton,1),1))), 0) FROM sale_items si
+            WHERE s.created_by = u.id AND sr.status = 'Completed' AND s.status <> 'cancelled') AS total_boxes,
+           (SELECT COALESCE(SUM(si.quantity / GREATEST(COALESCE(p.boxes_per_carton,1),1)), 0) FROM sale_items si
             JOIN sales s3 ON si.sale_id = s3.id
             LEFT JOIN products p ON si.product_id = p.id
             WHERE s3.created_by = u.id AND s3.status <> 'cancelled') -
-           (SELECT COALESCE(SUM(FLOOR(sri.quantity / GREATEST(COALESCE(p.boxes_per_carton,1),1))), 0) FROM sale_return_items sri
+           (SELECT COALESCE(SUM(sri.quantity / GREATEST(COALESCE(p.boxes_per_carton,1),1)), 0) FROM sale_return_items sri
             JOIN sale_returns sr ON sr.id = sri.return_id
             JOIN sales s ON s.id = COALESCE(sr.invoice_id, sr.sale_id)
             JOIN products p ON p.id = sri.product_id
-            WHERE s.created_by = u.id AND sr.status = 'Completed') AS total_cartons,
+            WHERE s.created_by = u.id AND sr.status = 'Completed' AND s.status <> 'cancelled') AS total_cartons,
            (SELECT COALESCE(SUM(si.quantity - FLOOR(si.quantity / GREATEST(COALESCE(p.boxes_per_carton,1),1)) * GREATEST(COALESCE(p.boxes_per_carton,1),1)), 0) FROM sale_items si
             JOIN sales s3 ON si.sale_id = s3.id
             LEFT JOIN products p ON si.product_id = p.id
@@ -107,7 +107,7 @@ $total_profit= 0;
 $total_paid  = 0;
 $total_due   = 0;
 $total_boxes    = 0;
-$total_cartons  = 0;
+$total_cartons  = 0.0;
 $total_loose    = 0;
 
 if (!$show_landing) {
@@ -132,14 +132,14 @@ if (!$show_landing) {
                     FROM sale_return_items sri
                     JOIN sale_returns sr ON sr.id = sri.return_id
                     WHERE sr.status = 'Completed' AND (sr.invoice_id = s.id OR sr.sale_id = s.id)) AS returned_boxes,
-                   (SELECT COALESCE(SUM(FLOOR(sri.quantity / GREATEST(COALESCE(p.boxes_per_carton,1),1))), 0)
+                   (SELECT COALESCE(SUM(sri.quantity / GREATEST(COALESCE(p.boxes_per_carton,1),1)), 0)
                     FROM sale_return_items sri
                     JOIN sale_returns sr ON sr.id = sri.return_id
                     JOIN products p ON p.id = sri.product_id
                     WHERE sr.status = 'Completed' AND (sr.invoice_id = s.id OR sr.sale_id = s.id)) AS returned_cartons,
                    (SELECT COALESCE(SUM(si.quantity), 0)
                     FROM sale_items si WHERE si.sale_id = s.id) AS total_boxes,
-                   (SELECT COALESCE(SUM(FLOOR(si.quantity / GREATEST(COALESCE(p.boxes_per_carton,1),1))), 0)
+                   (SELECT COALESCE(SUM(si.quantity / GREATEST(COALESCE(p.boxes_per_carton,1),1)), 0)
                     FROM sale_items si LEFT JOIN products p ON si.product_id = p.id WHERE si.sale_id = s.id) AS cart_cnt,
                    (SELECT COALESCE(SUM(si.quantity - FLOOR(si.quantity / GREATEST(COALESCE(p.boxes_per_carton,1),1)) * GREATEST(COALESCE(p.boxes_per_carton,1),1)), 0)
                     FROM sale_items si LEFT JOIN products p ON si.product_id = p.id WHERE si.sale_id = s.id) AS loose_cnt
@@ -189,8 +189,9 @@ if (!$show_landing) {
         $s['calc_margin'] = $margin;
         $s['net_boxes']   = $net_boxes;
 
-        $ret_cartons = (int)($s['returned_cartons'] ?? 0);
-        $net_cartons = max(0, (int)$s['cart_cnt'] - $ret_cartons);
+        $ret_cartons = (float)($s['returned_cartons'] ?? 0);
+        $net_cartons = max(0.0, (float)$s['cart_cnt'] - $ret_cartons);
+        $s['net_cartons'] = $net_cartons;
 
         $total_sales  += $sale_amt;
         $total_cost   += $cost_amt;
@@ -314,8 +315,8 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
                 $b_cost   = (float)$b['total_cost'];
                 $b_profit = $b_sales - $b_cost;
                 $b_margin = $b_sales > 0 ? ($b_profit / $b_sales) * 100 : 0;
-                $b_boxes    = (int)$b['total_boxes'];
-                $b_cartons  = (int)$b['total_cartons'];
+                $b_boxes    = max(0, (int)$b['total_boxes']);
+                $b_cartons  = max(0.0, (float)$b['total_cartons']);
                 $b_loose    = (int)$b['total_loose'];
               ?>
               <div class="col-md-6 col-lg-4 mb-3 booker-card-item" data-search="<?=htmlspecialchars(strtolower($b['full_name'] . ' ' . $b['username'] . ' ' . ($b['area'] ?? '') . ' ' . ($b['phone'] ?? '')) )?>">
@@ -347,7 +348,7 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
                       </div>
                       <div class="d-flex justify-content-between small mb-1">
                         <span class="text-muted"><i class="fas fa-boxes fa-fw mr-1"></i> Quantity Booked:</span>
-                        <strong class="text-dark"><?=$b_cartons?> Cartons</strong>
+                        <strong class="text-dark"><?=number_format($b_cartons, 2)?> Cartons <small class="text-muted font-weight-normal">(<?=number_format($b_boxes)?> Boxes)</small></strong>
                       </div>
                       <div class="d-flex justify-content-between small">
                         <span class="text-muted">Est. Profit:</span>
@@ -413,7 +414,7 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
             <td class="rs-cell"><span class="rs-label">Total Profit</span><span class="rs-val font-weight-bold" style="color: <?=$total_profit >= 0 ? '#0f766e' : '#b91c1c'?>;">PKR <?=formatCurrency($total_profit)?></span></td>
             <td class="rs-cell"><span class="rs-label">Profit Margin</span><span class="rs-val font-weight-bold" style="color: <?=$overall_margin >= 0 ? '#0f766e' : '#b91c1c'?>;"><?=number_format($overall_margin, 1)?>%</span></td>
             <td class="rs-cell"><span class="rs-label">Total Due</span><span class="rs-val" style="color: #b91c1c;">PKR <?=formatCurrency($total_due)?></span></td>
-            <td class="rs-cell"><span class="rs-label">Total Quantity</span><span class="rs-val"><?=$total_cartons?> Cartons</span></td>
+            <td class="rs-cell"><span class="rs-label">Total Quantity</span><span class="rs-val"><?=number_format($total_cartons, 2)?> Cartons <small class="text-muted">(<?=number_format($total_boxes)?> Boxes)</small></span></td>
           </tr>
         </table>
       </div>
@@ -537,8 +538,8 @@ require_once dirname(__DIR__, 2) . '/includes/header.php';
           <div class="card border-left-info shadow-sm h-100 py-2">
             <div class="card-body py-1">
               <div class="text-xs font-weight-bold text-info text-uppercase mb-1">Quantity Booked</div>
-              <div class="h5 mb-0 font-weight-bold text-gray-800"><?=$total_cartons?> <small style="font-size: 0.7rem;">Cartons</small></div>
-              <small class="text-muted">Total cartons booked</small>
+              <div class="h5 mb-0 font-weight-bold text-gray-800"><?=number_format($total_cartons, 2)?> <small style="font-size: 0.7rem;">Cartons</small></div>
+              <small class="text-muted"><?=number_format($total_boxes)?> Boxes booked</small>
             </div>
           </div>
         </div>
